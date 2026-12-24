@@ -12,7 +12,7 @@ const h = (tag, attrs, ...kids) => {
   for (const k of kids.flat(3)) if (k !== null && k !== undefined && k !== false) e.append(k);
   return e;
 };
-const S = { pair: null, key: null, tab: "home", live: null, acct: null, runs: null, on: false, link: "off", seen: 0, vapid: null, sub: false, n: 0, busy: new Map(), pics: new Map(), open: new Set() };
+const S = { look: { theme: true, season: true, letters: true }, pair: null, key: null, tab: "home", live: null, acct: null, runs: null, on: false, link: "off", seen: 0, vapid: null, sub: false, n: 0, busy: new Map(), pics: new Map(), open: new Set() };
 let ws = null, retry = 0, timer = null, idle = null, frame = 0;
 const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const app = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -45,6 +45,42 @@ function askPics() {
   const all = [...want].filter((k) => !S.pics.has(k)); want = new Set();
   for (let i = 0; i < all.length; i += 24) send("icons", all.slice(i, i + 24), { quiet: true });
 }
+
+// --- ICE's look: its letters, colours and season (1.164.24) ----------------------------------------------
+let font = null, sheet = null;
+async function loadFont() {
+  try { const im = new Image(); im.src = "/font.png"; const [j] = await Promise.all([fetch("/font.json").then((r) => r.json()), im.decode()]); font = j.sets; sheet = im; } catch (_) { /* plain letters */ }
+}
+function word(w, cap) {
+  const d = Math.max(1, devicePixelRatio || 1), want = cap * d * 1.09; let best = null;
+  for (const st of Object.values(font)) { const k = Math.max(1, Math.floor(want / st.cap)), hh = st.cap * k, fit = hh <= want, v = [fit ? 1 : 0, fit ? hh : -hh, k]; if (!best || v[0] > best.v[0] || (v[0] === best.v[0] && (v[1] > best.v[1] || (v[1] === best.v[1] && k > best.v[2])))) best = { v, st, k }; }
+  const { st, k } = best, wide = [...w].reduce((n, c) => n + st.glyphs[c][4], 0), W = wide + 2 * st.pad + 6, c = document.createElement("canvas"), x = c.getContext("2d");
+  c.width = W * k; c.height = st.h * k; x.imageSmoothingEnabled = false; x.globalCompositeOperation = "destination-over";   // an outline never covers a letter
+  let at = 0; for (const ch of w) { const g = st.glyphs[ch]; x.drawImage(sheet, g[0], g[1], g[2], g[3], at * k, 0, g[2] * k, g[3] * k); at += g[4]; }
+  const u = (n) => (n * k / d) + "px";
+  c.style.width = u(W); c.style.height = u(st.h); c.style.margin = `${u(-(st.base - st.cap - 3))} ${u(-(W - wide - st.pad) + st.space)} ${u(-(st.h - st.base - 2))} ${u(-st.pad)}`;
+  c.setAttribute("aria-hidden", "true"); return c;
+}
+const H = (x) => { const e = h("h2", {}); const t = T(x, 10, "ht"); e.append(...(t.classList.contains("px") ? t.childNodes : [x])); if (t.classList.contains("px")) e.className = "px"; return e; };
+// a title in the ICE letters; plain when it has a letter they don't
+function T(text, cap = 11, cls = "t") {
+  const up = String(text).toUpperCase().replace(/[’‘]/g, "'").split(/\s+/).filter(Boolean);
+  if (!S.look.letters || !sheet || !up.length || !up.every((w) => [...w].every((c) => font.text.glyphs[c]))) return h("div", { cls }, text);
+  return h("div", { cls: cls + " px" }, h("span", { cls: "sr" }, text), up.map((w) => word(w, cap)));
+}
+const ICEBLUE = { bg: "#0b1120", card: "#141c31", raised: "#1b2541", line: "#26314f", text: "#e8eef9", soft: "#9aa8c4", faint: "#7484a5", accent: "#5cc8ff", ink: "#04121f", hi: "#a5f3fc" };
+let worn = "";
+function wear() {
+  const L = (S.live && S.live.look) || {}, c = S.look.theme && L.c ? L.c : ICEBLUE, a = S.look.season && L.a ? L.a : {}, r = document.documentElement;
+  const art = (k) => { const p = a[k] && S.pics.get(a[k]); return p ? `url("data:image/${p.startsWith("/9j") ? "jpeg" : "png"};base64,${p}")` : "none"; };
+  const need = Object.values(a).filter((k) => !S.pics.has(k)); if (need.length && S.on) { need.forEach((k) => want.add(k)); clearTimeout(wantT); wantT = setTimeout(askPics, 120); }
+  const sig = JSON.stringify([c, a, need, S.look]); if (sig === worn) return; worn = sig;
+  for (const [k, v] of Object.entries(c)) if (/^#[0-9a-f]{6}$/i.test(v)) r.style.setProperty("--" + k, v);
+  for (const k of ["scene", "lights", "touch", "small"]) r.style.setProperty("--" + k, art(k));
+  r.classList.toggle("lit", art("lights") !== "none"); r.classList.toggle("capped", art("touch") !== "none");
+  document.querySelector("meta[name=theme-color]").content = c.bg;
+}
+const setLook = (k) => async (to) => { S.look = { ...S.look, [k]: to }; await ICE.db.set("look", S.look); wear(); draw(true); return true; };
 
 // --- the connection ------------------------------------------------------------------------------------
 async function connect() {
@@ -82,7 +118,7 @@ async function got(t) {
 }
 async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); }
 let keepT = null; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => ICE.db.set("last", { live: S.live, acct: S.acct, runs: S.runs, seen: S.seen }).catch(() => {}), 1500); };
-let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([, v]) => v)).catch(() => {}), 1000); };
+let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([k, v]) => v && (!k.startsWith("art:") || Object.values(((S.live || {}).look || {}).a || {}).includes(k)))).catch(() => {}), 1000); };
 // the first hello brings a key of this phone's own, so a pairing code works once
 const hi = () => say({ op: "hi", a: phoneName(), k: S.pair.next });
 const phoneName = () => ios ? (/iPad/.test(navigator.userAgent) || navigator.platform === "MacIntel" ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android phone" : "Browser";
@@ -131,18 +167,18 @@ P.home = () => {
   const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
   const who = h("div", { cls: "who" }); if (g.who) img("sprite:" + g.who, who);
   out.push(h("section", { cls: "card hero " + (off ? "off" : g.s === "bad" ? "bad" : g.s === "on" ? "" : "off") },
-    h("div", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "big" }, text), h("div", { cls: "s" }, sub),
+    h("div", { cls: "row" }, h("div", { cls: "grow" }, T(text, 15, "big"), h("div", { cls: "s" }, sub),
       !off && g.s === "on" && g.free !== null ? h("div", { cls: "s" }, `${g.free} bag slots free` + (g.drops ? ` · ${g.drops} drops on the ground` : "")) : null), g.who ? who : null),
     may.control ? h("div", { cls: "btns" },
       h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
       may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null) : null));
   const run = q.filter((i) => i.s === "running");
-  if (run.length) out.push(h("h2", {}, "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, h("div", { cls: "t" }, i.t), h("div", { cls: "s" }, i.d)), live("b", i.b, "when")),
+  if (run.length) out.push(H("Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), live("b", i.b, "when")),
     i.e ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
   const next = q.filter((i) => !["running", "off"].includes(i.s)), order = { due: 0, held: 1, soon: 2, waiting: 3 };
   next.sort((a, b) => (order[a.s] ?? 4) - (order[b.s] ?? 4) || (a.u || 9e12) - (b.u || 9e12));
   const few = S.open.has("next") ? next : next.slice(0, 7);
-  out.push(h("h2", {}, "Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, h("div", { cls: "t" }, i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
+  out.push(H("Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card ic row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
     i.s === "due" ? h("span", { cls: "when now" }, "due") : i.u ? live("u", i.u, "when" + (i.s === "held" ? " held" : "")) : h("span", { cls: "when" }, i.s === "held" ? "held" : "")))) : none("Nothing is planned."),
     next.length > 7 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => { flip("next"); } } }, S.open.has("next") ? "Show fewer" : `Show all ${next.length}`)) : null);
   return out;
@@ -153,21 +189,21 @@ const flip = (k) => { S.open.has(k) ? S.open.delete(k) : S.open.add(k); draw(tru
 P.account = () => {
   const A = S.acct; if (!A || !A.chars.length) return [none("Waiting for a save from ICE.")];
   const me = S.live && S.live.game.who, out = [];
-  out.push(h("div", { cls: "s", style: null }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
-  out.push(h("h2", {}, "Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip" }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
-  for (const c of A.cards) out.push(h("h2", {}, c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
-  out.push(h("h2", {}, "Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
-    return h("div", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col }, f, h("div", { cls: "t" }, c.n), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "s" }, "On screen") : c.since ? h("div", { cls: "s" }, "Away ", live("b", c.since)) : null); })));
+  out.push(h("div", { cls: "card s" }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
+  out.push(H("Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip", c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
+  for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
+  out.push(H("Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
+    return h("div", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col }, f, T(c.n, 10), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "s" }, "On screen") : c.since ? h("div", { cls: "s" }, "Away ", live("b", c.since)) : null); })));
   return out;
 };
 
 P.runs = () => {
   const R = S.runs; if (!R) return [none("Waiting for ICE.")];
   const out = [];
-  if (R.day.length) out.push(h("h2", {}, "Last 24 hours"), h("div", { cls: "two" }, R.day.map((d) => h("div", { cls: "card row", c: d.c }, pic(d.i, d.n), h("div", { cls: "grow" }, h("div", { cls: "t" }, d.n), h("div", { cls: "s" }, `${d.k} run${d.k === 1 ? "" : "s"} · ${span(d.sec)}`), d.bad ? h("div", { cls: "s", c: "var(--bad)" }, `${d.bad} had a problem`) : null)))));
-  if (R.alerts.length) { const many = S.open.has("al"); out.push(h("h2", {}, "Alerts"), h("div", { cls: "card" }, (many ? R.alerts : R.alerts.slice(0, 3)).map((a) => h("div", { cls: "line" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, a.h), h("span", { cls: "when" }, day(a.t))), h("div", { cls: "s" }, a.x))), R.alerts.length > 3 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => flip("al") } }, many ? "Show fewer" : `Show all ${R.alerts.length}`)) : null)); }
-  out.push(h("h2", {}, "Runs"), R.runs.length ? h("div", { cls: "stack" }, R.runs.map((r) => { const k = "r" + r.s, d = h("details", { cls: "card", c: r.c, open: S.open.has(k), on: { toggle: (e) => { e.target.open ? S.open.add(k) : S.open.delete(k); } } },
-    h("summary", {}, h("div", { cls: "row" }, pic(r.i, r.w), h("div", { cls: "grow" }, h("div", { cls: "t" }, r.w), h("div", { cls: "s" }, r.tag === "bad" ? "Had a problem · " : "", span(r.l))), h("span", { cls: "when" }, day(r.s))),
+  if (R.day.length) out.push(H("Last 24 hours"), h("div", { cls: "two" }, R.day.map((d) => h("div", { cls: "card ic sm row", c: d.c }, pic(d.i, d.n), h("div", { cls: "grow" }, T(d.n, 10), h("div", { cls: "s" }, `${d.k} run${d.k === 1 ? "" : "s"} · ${span(d.sec)}`), d.bad ? h("div", { cls: "s", c: "var(--bad)" }, `${d.bad} had a problem`) : null)))));
+  if (R.alerts.length) { const many = S.open.has("al"); out.push(H("Alerts"), h("div", { cls: "card" }, (many ? R.alerts : R.alerts.slice(0, 3)).map((a) => h("div", { cls: "line" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, a.h), h("span", { cls: "when" }, day(a.t))), h("div", { cls: "s" }, a.x))), R.alerts.length > 3 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => flip("al") } }, many ? "Show fewer" : `Show all ${R.alerts.length}`)) : null)); }
+  out.push(H("Runs"), R.runs.length ? h("div", { cls: "stack" }, R.runs.map((r) => { const k = "r" + r.s, d = h("details", { cls: "card ic", c: r.c, open: S.open.has(k), on: { toggle: (e) => { e.target.open ? S.open.add(k) : S.open.delete(k); } } },
+    h("summary", {}, h("div", { cls: "row" }, pic(r.i, r.w), h("div", { cls: "grow" }, T(r.w), h("div", { cls: "s" }, r.tag === "bad" ? "Had a problem · " : "", span(r.l))), h("span", { cls: "when" }, day(r.s))),
       r.g.length ? h("div", {}, r.g.slice(0, 3).map(gain)) : null),
     h("div", {}, r.x.map((x) => h("div", { cls: "line s" }, x)), r.g.slice(3).map(gain), !r.x.length && r.g.length < 4 ? h("div", { cls: "s" }, "No details were kept.") : null)); return d; })) : none("No runs yet."));
   return out;
@@ -179,9 +215,9 @@ P.bots = () => {
   const may = L.may || {}, off = !S.on || !may.control, out = [];
   if (!L.bots.length) return [none("This ICE has no automations, so there's nothing to switch here.")];
   if (!may.control) out.push(h("div", { cls: "card s" }, "Phones can only look right now. You can change that on ICE's Defrost page."));
-  out.push(h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "All automations"), h("div", { cls: "s" }, L.auto ? (L.wait ? L.wait[0].toUpperCase() + L.wait.slice(1) : "Running on their own") : "Paused")), sw(L.auto, "All automations", (to) => send("auto", to), off)));
+  out.push(h("div", { cls: "card row" }, h("div", { cls: "grow" }, T("All automations", 12), h("div", { cls: "s" }, L.auto ? (L.wait ? L.wait[0].toUpperCase() + L.wait.slice(1) : "Running on their own") : "Paused")), sw(L.auto, "All automations", (to) => send("auto", to), off)));
   const worlds = [...new Set(L.bots.map((b) => b.w))].sort((a, b) => a - b);
-  for (const w of worlds) out.push(h("h2", {}, w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card row" }, pic(b.i, b.id), h("div", { cls: "grow" }, h("div", { cls: "t" }, b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
+  for (const w of worlds) out.push(H(w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card ic row" + (b.on ? "" : " dim"), c: b.on ? "var(--mint)" : "var(--faint)" }, pic(b.i, b.id), h("div", { cls: "grow" }, T(b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
     b.run ? h("button", { cls: "play", "aria-label": `Run ${b.id} now`, disabled: off || L.queue.some((i) => i.s === "running"), on: { click: () => send("run", b.id) } }, "▶") : null,
     sw(b.on, b.id, async (to) => { const ok = await send("set", { id: b.id, on: to }, {}); if (ok) b.on = to; return ok; }, off)))));
   return out;
@@ -189,11 +225,13 @@ P.bots = () => {
 
 P.more = () => {
   const out = [], can = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window, blocked = can && Notification.permission === "denied";
-  out.push(h("h2", {}, "Notifications"), h("div", { cls: "card" }, h("div", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Tell me on this phone"),
+  out.push(H("Notifications"), h("div", { cls: "card" }, h("div", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Tell me on this phone"),
     h("div", { cls: "s" }, !can ? (ios && !app ? "Add Defrost to your home screen first, then open it from there." : "This browser can't show notifications.") : blocked ? "Blocked. Allow notifications for Defrost in your phone's settings." : "When the game stops responding, a run fails, or your PC goes offline. You pick which on ICE's Defrost page.")),
     sw(S.sub, "Notifications", notify, !can || blocked || S.link !== "on"))));
-  if (S.live && S.live.may && S.live.may.restart) out.push(h("h2", {}, "The game"), h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Restart the game"), h("div", { cls: "s" }, "For when it's stuck or slow.")), h("button", { cls: "play", "aria-label": "Restart the game", disabled: !S.on, on: { click: restart } }, "↻")));
-  out.push(h("h2", {}, "This phone"), h("div", { cls: "card" }, h("div", { cls: "s" }, "Everything between this phone and your PC is encrypted with a key only those two have.", S.live ? ` Your PC runs ICE ${S.live.ver}.` : ""),
+  if (S.live && S.live.may && S.live.may.restart) out.push(H("The game"), h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Restart the game"), h("div", { cls: "s" }, "For when it's stuck or slow.")), h("button", { cls: "play", "aria-label": "Restart the game", disabled: !S.on, on: { click: restart } }, "↻")));
+  const lk = (k, t, s) => h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, t), h("div", { cls: "s" }, s)), sw(S.look[k], t, setLook(k)));
+  out.push(H("Look"), h("div", { cls: "card" }, lk("theme", "ICE's colours", "The theme you picked in ICE."), lk("season", "Season", "The scene, lights and snow, as ICE has them."), lk("letters", "ICE letters", "Titles in the logo's letters.")));
+  out.push(H("This phone"), h("div", { cls: "card" }, h("div", { cls: "s" }, "Everything between this phone and your PC is encrypted with a key only those two have.", S.live ? ` Your PC runs ICE ${S.live.ver}.` : ""),
     h("div", { cls: "btns" }, h("button", { cls: "btn stop", on: { click: async () => { if (await ask("Unpair this phone?", "It forgets your PC and everything it kept. To use it again, pair it from ICE's Defrost page.", "Unpair")) forget(); } } }, "Unpair this phone"))));
   return out;
 };
@@ -214,7 +252,7 @@ async function forget() { try { const s = await (await navigator.serviceWorker.r
 // --- the first time ---------------------------------------------------------------------------------------------
 function start(code) {
   document.body.classList.add("new"); $("tabs").replaceChildren(); $("top").replaceChildren();
-  const logo = h("img", { cls: "logo", src: "/icon-192.png", alt: "" }), box = h("input", { placeholder: "Pairing code", "aria-label": "Pairing code", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  wear(); const logo = h("img", { cls: "logo", src: "/logo.png", alt: "Defrost", width: 279, height: 84 }), box = h("input", { placeholder: "Pairing code", "aria-label": "Pairing code", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const go = (t) => { const p = ICE.parse(t); if (p) pairUp(p); else toast("That isn't a pairing code from ICE.", false); };
   if (code && ios && !app) {
     const text = `${code.room}.${code.id}.${code.key}`;
@@ -231,21 +269,23 @@ const TABS = [["home", "Home", "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 
 function head() {
   if (!S.pair) return;
   const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : !S.on ? ["bad", "PC offline"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
-  $("top").replaceChildren(h("span", { cls: "name" }, "DEFROST"), h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
+  if (!$("top").firstChild) $("top").append(h("img", { cls: "logo", src: "/logo.png", alt: "Defrost", width: 186, height: 56 }));
+  while ($("top").children.length > 1) $("top").lastChild.remove();
+  $("top").append(h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
 }
 let drawn = "";
 function draw(force) { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => paint(force)); }
 function paint(force) {
   if (!S.pair) return;
-  head();
+  head(); wear();
   if (S.link === "unpaired") { drawn = ""; $("tabs").replaceChildren(); return $("page").replaceChildren(h("div", { cls: "start" }, h("h1", {}, "This phone isn't paired any more"), h("p", {}, "The code ran out, or the phone was removed in ICE. Pair it again from ICE's Defrost page."), h("button", { cls: "btn main", on: { click: forget } }, "Start over"))); }
-  const sig = JSON.stringify([S.tab, S.on, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size]);
+  const sig = JSON.stringify([S.tab, S.on, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
   if (!force && sig === drawn) return;
   if (document.querySelector(".sw.wait")) return;                       // a switch is waiting for its answer
   drawn = sig;
   const y = scrollY, f = document.activeElement && document.activeElement.getAttribute("aria-label");
   $("page").replaceChildren(...P[S.tab]().flat(3).filter(Boolean));
-  if (!$("tabs").children.length) $("tabs").replaceChildren(...TABS.map(([k, n, d]) => { const v = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); v.setAttribute("viewBox", "0 0 24 24"); p.setAttribute("d", d); if (k === "more") p.setAttribute("stroke-width", "3"); v.append(p); return h("button", { "data-k": k, on: { click: () => { S.tab = k; scrollTo(0, 0); draw(true); } } }, v, n); }));
+  if (!$("tabs").children.length) $("tabs").replaceChildren(...TABS.map(([k, n, d]) => { const v = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); v.setAttribute("viewBox", "0 0 24 24"); p.setAttribute("d", d); if (k === "more") p.setAttribute("stroke-width", "3"); v.append(p); return h("button", { "data-k": k, on: { click: () => { S.tab = k; scrollTo(0, 0); draw(true); } } }, v, T(n, 7, "n")); }));
   for (const b of $("tabs").children) b.dataset.k === S.tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   scrollTo(0, y); if (f) { const e = [...document.querySelectorAll("[aria-label]")].find((x) => x.getAttribute("aria-label") === f); if (e) e.focus({ preventScroll: true }); }
   tick();
@@ -260,6 +300,7 @@ addEventListener("online", () => { retry = 0; connect(); });
 setInterval(() => { if (!document.hidden) { tick(); } }, 1000);
 setInterval(() => { if (ws && ws.readyState === 1) ws.send("ping"); }, 30000);
 (async () => {
+  await loadFont(); try { S.look = { ...S.look, ...(await ICE.db.get("look")) }; } catch (_) { /* the usual look */ }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   const code = ICE.parse(location.hash); if (code) history.replaceState(null, "", "/");
   let p = null; try { p = await ICE.db.get("pair"); } catch (_) { /* private mode */ }
