@@ -165,6 +165,8 @@ P.home = () => {
   const g = L.game, may = L.may || {}, off = !S.on, q = L.queue || [], out = [];
   const text = off ? "ICE is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
   const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
+  const lk = ((L.look || {}).a || {}).logo, lp = lk && S.pics.get(lk);
+  if (lp) out.push(h("img", { cls: "icelogo", src: "data:image/png;base64," + lp, alt: "ICE " + (L.ver || "") }));
   const who = h("div", { cls: "who" }); if (g.who) img("sprite:" + g.who, who);
   out.push(h("section", { cls: "card hero " + (off ? "off" : g.s === "bad" ? "bad" : g.s === "on" ? "" : "off") },
     h("div", { cls: "row" }, h("div", { cls: "grow" }, T(text, 15, "big"), h("div", { cls: "s" }, sub),
