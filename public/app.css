@@ -66,5 +66,7 @@ dialog { border: 1px solid var(--line); border-radius: 20px; background: var(--c
 .ic .when { color: color-mix(in srgb, var(--c) 45%, #fff); font-weight: 700; } .ic .when.now { color: var(--good); } .ic.dim .pic { opacity: .6; } .ic .s { color: color-mix(in srgb, var(--soft) 70%, #fff); }
 details.ic { padding-left: 0; } details.ic > summary { padding-left: 4px; } details.ic > div { padding-left: 52px; } details.ic > summary > div:last-child:not(.row) { padding-left: 48px; }
 .ic .btns, .ic > .bar { margin-left: 50px; } .char .px { justify-content: center; } nav .px { justify-content: center; flex-wrap: nowrap; } nav button:not([aria-current]) .px { opacity: .62; }
+.with { display: flex; align-items: center; } .mini { margin-left: auto; min-height: 34px; padding: 0 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); color: var(--text); font-size: 13px; font-weight: 600; text-transform: none; letter-spacing: 0; } .mini:disabled { opacity: .45; }
+.count { min-width: 38px; height: 34px; padding: 0 8px; border-radius: 10px; display: grid; place-items: center; font-weight: 750; color: #ffb4b4; background: color-mix(in srgb, var(--bad) 20%, transparent); font-variant-numeric: tabular-nums; }
 .none { text-align: center; color: var(--soft); padding: 26px 10px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

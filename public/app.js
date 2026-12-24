@@ -200,7 +200,11 @@ P.account = () => {
 P.runs = () => {
   const R = S.runs; if (!R) return [none("Waiting for ICE.")];
   const out = [];
-  if (R.day.length) out.push(H("Last 24 hours"), h("div", { cls: "two" }, R.day.map((d) => h("div", { cls: "card ic sm row", c: d.c }, pic(d.i, d.n), h("div", { cls: "grow" }, T(d.n, 10), h("div", { cls: "s" }, `${d.k} run${d.k === 1 ? "" : "s"} · ${span(d.sec)}`), d.bad ? h("div", { cls: "s", c: "var(--bad)" }, `${d.bad} had a problem`) : null)))));
+  const from = R.from || 0, fresh = async () => { if (from ? true : await ask("Start fresh?", "The numbers here count from now on. Your runs below and ICE's history stay.", "Start fresh")) send("fresh", !from); };
+  const hd = H(from ? "Since " + day(from) : "Last 24 hours"); hd.classList.add("with"); hd.append(h("button", { cls: "mini", disabled: !S.on, on: { click: fresh } }, from ? "Show 24 hours" : "Start fresh")); out.push(hd);
+  if (!R.day.length) out.push(none(from ? "Nothing has run since then." : "Nothing ran in the last day."));
+  if (R.day.length) out.push( h("div", { cls: "two" }, R.day.map((d) => h("div", { cls: "card ic sm row", c: d.c }, pic(d.i, d.n), h("div", { cls: "grow" }, T(d.n, 10), h("div", { cls: "s" }, `${d.k} run${d.k === 1 ? "" : "s"} · ${span(d.sec)}`), d.bad ? h("div", { cls: "s", c: "var(--bad)" }, `${d.bad} had a problem`) : null)))));
+  if (R.why && R.why.length) out.push(H("What went wrong"), h("div", { cls: "card" }, R.why.map((w) => h("div", { cls: "line row" }, h("span", { cls: "count" }, String(w.n)), h("div", { cls: "grow" }, h("div", { cls: "t" }, w.h), h("div", { cls: "s" }, w.w.join(", ") + " · last " + day(w.t)))))));
   if (R.alerts.length) { const many = S.open.has("al"); out.push(H("Alerts"), h("div", { cls: "card" }, (many ? R.alerts : R.alerts.slice(0, 3)).map((a) => h("div", { cls: "line" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, a.h), h("span", { cls: "when" }, day(a.t))), h("div", { cls: "s" }, a.x))), R.alerts.length > 3 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => flip("al") } }, many ? "Show fewer" : `Show all ${R.alerts.length}`)) : null)); }
   out.push(H("Runs"), R.runs.length ? h("div", { cls: "stack" }, R.runs.map((r) => { const k = "r" + r.s, d = h("details", { cls: "card ic", c: r.c, open: S.open.has(k), on: { toggle: (e) => { e.target.open ? S.open.add(k) : S.open.delete(k); } } },
     h("summary", {}, h("div", { cls: "row" }, pic(r.i, r.w), h("div", { cls: "grow" }, T(r.w), h("div", { cls: "s" }, r.tag === "bad" ? "Had a problem · " : "", span(r.l))), h("span", { cls: "when" }, day(r.s))),
@@ -254,9 +258,10 @@ function start(code) {
   document.body.classList.add("new"); $("tabs").replaceChildren(); $("top").replaceChildren();
   wear(); const logo = h("img", { cls: "logo", src: "/logo.png", alt: "Defrost", width: 279, height: 84 }), box = h("input", { placeholder: "Pairing code", "aria-label": "Pairing code", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
   const go = (t) => { const p = ICE.parse(t); if (p) pairUp(p); else toast("That isn't a pairing code from ICE.", false); };
+  const fox = /FxiOS/.test(navigator.userAgent);
   if (code && ios && !app) {
     const text = `${code.room}.${code.id}.${code.key}`;
-    return $("page").replaceChildren(h("div", { cls: "start" }, logo, h("h1", {}, "Put Defrost on your home screen"), h("div", { cls: "card" }, h("ol", {}, h("li", {}, "Copy the pairing code:", h("div", { cls: "btns" }, h("button", { cls: "btn main", on: { click: async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (_) { box.value = text; box.select(); toast("Copy it from the box below.", false); } } } }, "Copy code"))),
+    return $("page").replaceChildren(h("div", { cls: "start" }, logo, h("h1", {}, "Put Defrost on your home screen"), fox ? h("div", { cls: "card s" }, "Firefox puts a letter on your home screen instead of Defrost's icon. Copy the code here, then open ", h("b", {}, location.host), " in Safari and carry on with step 2.") : null, h("div", { cls: "card" }, h("ol", {}, h("li", {}, "Copy the pairing code:", h("div", { cls: "btns" }, h("button", { cls: "btn main", on: { click: async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (_) { box.value = text; box.select(); toast("Copy it from the box below.", false); } } } }, "Copy code"))),
       h("li", {}, "Tap Share, then Add to Home Screen."), h("li", {}, "Open Defrost from your home screen and tap Paste code."))), box, h("button", { cls: "btn", on: { click: () => pairUp(code) } }, "Use it in the browser instead"), h("p", { cls: "s" }, "Notifications only work from the home screen. The code works for 15 minutes.")));
   }
   $("page").replaceChildren(h("div", { cls: "start" }, logo, h("h1", {}, "Connect to ICE on your PC"), h("p", {}, "In ICE, open Defrost, choose Pair a phone and scan the code. Already copied it?"),
