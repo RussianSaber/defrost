@@ -1,0 +1,269 @@
+"use strict";
+const $ = (id) => document.getElementById(id), now = () => Date.now() / 1000;
+const h = (tag, attrs, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "on") for (const [n, f] of Object.entries(v)) e.addEventListener(n, f);
+    else if (k === "c") e.style.setProperty("--c", v);
+    else if (k === "w") e.style.width = v;
+    else e.setAttribute(k === "cls" ? "class" : k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(3)) if (k !== null && k !== undefined && k !== false) e.append(k);
+  return e;
+};
+const S = { pair: null, key: null, tab: "home", live: null, acct: null, runs: null, on: false, link: "off", seen: 0, vapid: null, sub: false, n: 0, busy: new Map(), pics: new Map(), open: new Set() };
+let ws = null, retry = 0, timer = null, idle = null, frame = 0;
+const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const app = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+// --- words and times ---------------------------------------------------------------------------------
+const span = (s) => { s = Math.max(0, Math.round(s)); const d = Math.floor(s / 86400), hh = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  return d ? `${d}d ${hh}h` : hh ? `${hh}h ${String(m).padStart(2, "0")}m` : m >= 10 ? `${m} min` : `${m}:${String(s % 60).padStart(2, "0")}`; };
+const ago = (t) => { const s = now() - t; return s < 50 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const day = (t) => { const a = new Date(t * 1000), b = new Date(); return a.toDateString() === b.toDateString() ? clock(t) : a.toLocaleDateString([], { weekday: "short" }) + " " + clock(t); };
+// text that changes by itself: until (u) or since (b) a moment
+const live = (mode, at, cls) => h("span", { cls: "n " + (cls || ""), "data-m": mode, "data-at": at }, mode === "u" ? span(at - now()) : span(now() - at));
+const tick = () => { for (const e of document.querySelectorAll("[data-m]")) { const at = +e.dataset.at, t = e.dataset.m === "u" ? (at - now() < 1 ? "now" : span(at - now())) : e.dataset.m === "a" ? ago(at) : span(now() - at); if (e.textContent !== t) e.textContent = t; }
+  for (const e of document.querySelectorAll("[data-b]")) e.style.width = Math.min(97, 100 * (now() - +e.dataset.b) / +e.dataset.e) + "%"; };
+
+// --- pictures: asked for once, then kept on the phone ----------------------------------------------------
+let want = new Set(), wantT = null;
+function pic(key, alt) {
+  const box = h("span", { cls: "pic", "aria-hidden": "true" }, (alt || "?").trim().slice(0, 1).toUpperCase());
+  img(key, box); return box;
+}
+function img(key, box) {
+  if (!key || key.startsWith("glyph:")) { if (key) box.textContent = key.slice(6); return; }
+  const p = S.pics.get(key);
+  if (p) { box.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); return; }
+  if (p === "") return;
+  if (S.on && S.live) { want.add(key); clearTimeout(wantT); wantT = setTimeout(askPics, 120); }
+}
+function askPics() {
+  const all = [...want].filter((k) => !S.pics.has(k)); want = new Set();
+  for (let i = 0; i < all.length; i += 24) send("icons", all.slice(i, i + 24), { quiet: true });
+}
+
+// --- the connection ------------------------------------------------------------------------------------
+async function connect() {
+  clearTimeout(timer);
+  if (!S.pair || document.hidden || (ws && ws.readyState < 2)) return;
+  link("connecting");
+  const me = ws = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/ws/phone/${S.pair.room}`);
+  me.onopen = async () => me.send(JSON.stringify({ t: "auth", id: S.pair.id, token: await ICE.token(S.pair) }));
+  me.onmessage = (e) => { if (me === ws) got(e.data).catch(() => {}); };
+  me.onclose = (e) => {
+    if (me !== ws) return;
+    ws = null; S.on = false;
+    if (e.code === 4003 && S.pair.next) return ICE.db.set("pair", { room: S.pair.room, id: S.pair.id, key: S.pair.next }).then(async () => { S.pair = await ICE.db.get("pair"); S.key = await ICE.keyOf(S.pair); connect(); });
+    if (e.code === 4003) { link("unpaired"); return draw(); }
+    link("off"); draw();
+    if (!document.hidden) timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++) * (.8 + Math.random() * .4));
+  };
+}
+const link = (s) => { S.link = s; head(); };
+async function got(t) {
+  if (t === "pong") return;
+  const m = JSON.parse(t);
+  if (m.t === "hello") {
+    retry = 0; S.on = m.on; S.seen = m.seen / 1000; S.vapid = m.vapid; S.sub = m.sub; S.link = "on";
+    for (const [s, d] of Object.entries(m.last || {})) await take(s, d);
+    hi(); draw();
+  } else if (m.t === "state") { S.on = true; S.seen = now(); await take(m.s, m.d); draw(); }
+  else if (m.t === "pc") { S.on = m.on; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of S.busy.values()) b(false, "Your PC isn't connected."); draw(); }
+  else if (m.t === "subbed") { S.sub = m.on; draw(); }
+  else if (m.t === "say") {
+    const o = await ICE.unseal(S.key, S.pair, m.d, "pc");
+    if (o.icons) { for (const [k, v] of Object.entries(o.icons)) S.pics.set(k, v); savePics(); draw(); }
+    const f = S.busy.get(o.n); if (f) f(o.ok, o.x);
+  }
+}
+async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); }
+let keepT = null; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => ICE.db.set("last", { live: S.live, acct: S.acct, runs: S.runs, seen: S.seen }).catch(() => {}), 1500); };
+let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([, v]) => v)).catch(() => {}), 1000); };
+// the first hello brings a key of this phone's own, so a pairing code works once
+const hi = () => say({ op: "hi", a: phoneName(), k: S.pair.next });
+const phoneName = () => ios ? (/iPad/.test(navigator.userAgent) || navigator.platform === "MacIntel" ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android phone" : "Browser";
+async function say(q) {
+  if (!ws || ws.readyState !== 1) return 0;
+  q.n = S.n = Math.max(S.n + 1, Date.now()); q.mark = S.live && S.live.mark;
+  ws.send(JSON.stringify({ t: "cmd", d: await ICE.seal(S.key, S.pair, q) }));
+  return q.n;
+}
+function send(op, a, o = {}) {
+  return new Promise((done) => {
+    if (!S.on) { if (!o.quiet) toast("Your PC isn't connected.", false); return done(false); }
+    say({ op, a }).then((n) => {
+      const end = (ok, x) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok); };
+      const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
+      S.busy.set(n, end);
+    });
+  });
+}
+let toastT = null;
+function toast(x, ok = true) { const e = $("toast"); e.textContent = x; e.className = "on" + (ok ? "" : " no"); clearTimeout(toastT); toastT = setTimeout(() => { e.className = ""; }, 4200); }
+
+// --- pieces ------------------------------------------------------------------------------------------------
+function sw(on, label, change, off) {
+  const b = h("button", { cls: "sw", role: "switch", "aria-checked": String(!!on), "aria-label": label, disabled: off });
+  b.onclick = async () => { const to = b.getAttribute("aria-checked") !== "true"; b.setAttribute("aria-checked", String(to)); b.classList.add("wait"); const ok = await change(to); b.classList.remove("wait"); if (ok === false) b.setAttribute("aria-checked", String(!to)); };
+  return b;
+}
+const bar = (f, c) => h("div", { cls: "bar", c }, h("i", { w: Math.round(100 * Math.min(1, Math.max(0, f))) + "%" }));
+function ask(title, text, yes) {
+  return new Promise((done) => {
+    const d = h("dialog", { "aria-label": title }, h("div", { cls: "t" }, title), h("p", { cls: "s" }, text),
+      h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => d.close() } }, "Cancel"), h("button", { cls: "btn main", on: { click: () => { d.returnValue = "y"; d.close("y"); } } }, yes)));
+    d.onclose = () => { d.remove(); done(d.returnValue === "y"); };
+    document.body.append(d); d.showModal();
+  });
+}
+const none = (x) => h("div", { cls: "card none" }, x);
+
+// --- pages --------------------------------------------------------------------------------------------------
+const P = {};
+P.home = () => {
+  const L = S.live; if (!L) return [none(S.link === "on" && S.on ? "Waiting for ICE's first message." : "Nothing here yet. Open ICE on your PC.")];
+  const g = L.game, may = L.may || {}, off = !S.on, q = L.queue || [], out = [];
+  const text = off ? "ICE is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
+  const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
+  const who = h("div", { cls: "who" }); if (g.who) img("sprite:" + g.who, who);
+  out.push(h("section", { cls: "card hero " + (off ? "off" : g.s === "bad" ? "bad" : g.s === "on" ? "" : "off") },
+    h("div", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "big" }, text), h("div", { cls: "s" }, sub),
+      !off && g.s === "on" && g.free !== null ? h("div", { cls: "s" }, `${g.free} bag slots free` + (g.drops ? ` · ${g.drops} drops on the ground` : "")) : null), g.who ? who : null),
+    may.control ? h("div", { cls: "btns" },
+      h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
+      may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null) : null));
+  const run = q.filter((i) => i.s === "running");
+  if (run.length) out.push(h("h2", {}, "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, h("div", { cls: "t" }, i.t), h("div", { cls: "s" }, i.d)), live("b", i.b, "when")),
+    i.e ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
+  const next = q.filter((i) => !["running", "off"].includes(i.s)), order = { due: 0, held: 1, soon: 2, waiting: 3 };
+  next.sort((a, b) => (order[a.s] ?? 4) - (order[b.s] ?? 4) || (a.u || 9e12) - (b.u || 9e12));
+  const few = S.open.has("next") ? next : next.slice(0, 7);
+  out.push(h("h2", {}, "Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, h("div", { cls: "t" }, i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
+    i.s === "due" ? h("span", { cls: "when now" }, "due") : i.u ? live("u", i.u, "when" + (i.s === "held" ? " held" : "")) : h("span", { cls: "when" }, i.s === "held" ? "held" : "")))) : none("Nothing is planned."),
+    next.length > 7 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => { flip("next"); } } }, S.open.has("next") ? "Show fewer" : `Show all ${next.length}`)) : null);
+  return out;
+};
+async function restart() { const closed = S.live.game.s === "closed"; if (await ask(closed ? "Start the game?" : "Restart the game?", "ICE opens it through Steam, picks the character you were on and carries on. It takes about 2 minutes.", closed ? "Start" : "Restart")) send("restart"); }
+const flip = (k) => { S.open.has(k) ? S.open.delete(k) : S.open.add(k); draw(true); };
+
+P.account = () => {
+  const A = S.acct; if (!A || !A.chars.length) return [none("Waiting for a save from ICE.")];
+  const me = S.live && S.live.game.who, out = [];
+  out.push(h("div", { cls: "s", style: null }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
+  out.push(h("h2", {}, "Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip" }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
+  for (const c of A.cards) out.push(h("h2", {}, c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
+  out.push(h("h2", {}, "Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
+    return h("div", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col }, f, h("div", { cls: "t" }, c.n), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "s" }, "On screen") : c.since ? h("div", { cls: "s" }, "Away ", live("b", c.since)) : null); })));
+  return out;
+};
+
+P.runs = () => {
+  const R = S.runs; if (!R) return [none("Waiting for ICE.")];
+  const out = [];
+  if (R.day.length) out.push(h("h2", {}, "Last 24 hours"), h("div", { cls: "two" }, R.day.map((d) => h("div", { cls: "card row", c: d.c }, pic(d.i, d.n), h("div", { cls: "grow" }, h("div", { cls: "t" }, d.n), h("div", { cls: "s" }, `${d.k} run${d.k === 1 ? "" : "s"} · ${span(d.sec)}`), d.bad ? h("div", { cls: "s", c: "var(--bad)" }, `${d.bad} had a problem`) : null)))));
+  if (R.alerts.length) { const many = S.open.has("al"); out.push(h("h2", {}, "Alerts"), h("div", { cls: "card" }, (many ? R.alerts : R.alerts.slice(0, 3)).map((a) => h("div", { cls: "line" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, a.h), h("span", { cls: "when" }, day(a.t))), h("div", { cls: "s" }, a.x))), R.alerts.length > 3 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => flip("al") } }, many ? "Show fewer" : `Show all ${R.alerts.length}`)) : null)); }
+  out.push(h("h2", {}, "Runs"), R.runs.length ? h("div", { cls: "stack" }, R.runs.map((r) => { const k = "r" + r.s, d = h("details", { cls: "card", c: r.c, open: S.open.has(k), on: { toggle: (e) => { e.target.open ? S.open.add(k) : S.open.delete(k); } } },
+    h("summary", {}, h("div", { cls: "row" }, pic(r.i, r.w), h("div", { cls: "grow" }, h("div", { cls: "t" }, r.w), h("div", { cls: "s" }, r.tag === "bad" ? "Had a problem · " : "", span(r.l))), h("span", { cls: "when" }, day(r.s))),
+      r.g.length ? h("div", {}, r.g.slice(0, 3).map(gain)) : null),
+    h("div", {}, r.x.map((x) => h("div", { cls: "line s" }, x)), r.g.slice(3).map(gain), !r.x.length && r.g.length < 4 ? h("div", { cls: "s" }, "No details were kept.") : null)); return d; })) : none("No runs yet."));
+  return out;
+};
+const gain = (g) => { const i = h("span", {}); if (g.i) img(g.i, i); const im = i.querySelector("img"); return h("span", { cls: "gain" + (g.d[0] === "−" ? " neg" : "") }, im, g.n, " ", h("b", { cls: "n" }, g.d)); };
+
+P.bots = () => {
+  const L = S.live; if (!L) return [none("Waiting for ICE.")];
+  const may = L.may || {}, off = !S.on || !may.control, out = [];
+  if (!L.bots.length) return [none("This ICE has no automations, so there's nothing to switch here.")];
+  if (!may.control) out.push(h("div", { cls: "card s" }, "Phones can only look right now. You can change that on ICE's Defrost page."));
+  out.push(h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "All automations"), h("div", { cls: "s" }, L.auto ? (L.wait ? L.wait[0].toUpperCase() + L.wait.slice(1) : "Running on their own") : "Paused")), sw(L.auto, "All automations", (to) => send("auto", to), off)));
+  const worlds = [...new Set(L.bots.map((b) => b.w))].sort((a, b) => a - b);
+  for (const w of worlds) out.push(h("h2", {}, w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card row" }, pic(b.i, b.id), h("div", { cls: "grow" }, h("div", { cls: "t" }, b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
+    b.run ? h("button", { cls: "play", "aria-label": `Run ${b.id} now`, disabled: off || L.queue.some((i) => i.s === "running"), on: { click: () => send("run", b.id) } }, "▶") : null,
+    sw(b.on, b.id, async (to) => { const ok = await send("set", { id: b.id, on: to }, {}); if (ok) b.on = to; return ok; }, off)))));
+  return out;
+};
+
+P.more = () => {
+  const out = [], can = "Notification" in window && "serviceWorker" in navigator && "PushManager" in window, blocked = can && Notification.permission === "denied";
+  out.push(h("h2", {}, "Notifications"), h("div", { cls: "card" }, h("div", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Tell me on this phone"),
+    h("div", { cls: "s" }, !can ? (ios && !app ? "Add Defrost to your home screen first, then open it from there." : "This browser can't show notifications.") : blocked ? "Blocked. Allow notifications for Defrost in your phone's settings." : "When the game stops responding, a run fails, or your PC goes offline. You pick which on ICE's Defrost page.")),
+    sw(S.sub, "Notifications", notify, !can || blocked || S.link !== "on"))));
+  if (S.live && S.live.may && S.live.may.restart) out.push(h("h2", {}, "The game"), h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Restart the game"), h("div", { cls: "s" }, "For when it's stuck or slow.")), h("button", { cls: "play", "aria-label": "Restart the game", disabled: !S.on, on: { click: restart } }, "↻")));
+  out.push(h("h2", {}, "This phone"), h("div", { cls: "card" }, h("div", { cls: "s" }, "Everything between this phone and your PC is encrypted with a key only those two have.", S.live ? ` Your PC runs ICE ${S.live.ver}.` : ""),
+    h("div", { cls: "btns" }, h("button", { cls: "btn stop", on: { click: async () => { if (await ask("Unpair this phone?", "It forgets your PC and everything it kept. To use it again, pair it from ICE's Defrost page.", "Unpair")) forget(); } } }, "Unpair this phone"))));
+  return out;
+};
+async function notify(on) {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    if (!on) { const s = await reg.pushManager.getSubscription(); if (s) await s.unsubscribe(); ws.send(JSON.stringify({ t: "unsub" })); return true; }
+    if ((await Notification.requestPermission()) !== "granted") { toast("Notifications weren't allowed.", false); return false; }
+    let s = await reg.pushManager.getSubscription();
+    if (s && ICE.b64u(s.options.applicationServerKey) !== S.vapid) { await s.unsubscribe(); s = null; }
+    s = s || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: ICE.un(S.vapid) });
+    const j = s.toJSON(); ws.send(JSON.stringify({ t: "sub", sub: { endpoint: j.endpoint, keys: j.keys } }));
+    toast("Notifications are on."); return true;
+  } catch (e) { toast("Couldn't switch notifications on.", false); return false; }
+}
+async function forget() { try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch (_) { /* fine */ } const w = ws; ws = null; if (w) w.close(); await ICE.db.clear(); location.replace("/"); }
+
+// --- the first time ---------------------------------------------------------------------------------------------
+function start(code) {
+  document.body.classList.add("new"); $("tabs").replaceChildren(); $("top").replaceChildren();
+  const logo = h("img", { cls: "logo", src: "/icon-192.png", alt: "" }), box = h("input", { placeholder: "Pairing code", "aria-label": "Pairing code", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  const go = (t) => { const p = ICE.parse(t); if (p) pairUp(p); else toast("That isn't a pairing code from ICE.", false); };
+  if (code && ios && !app) {
+    const text = `${code.room}.${code.id}.${code.key}`;
+    return $("page").replaceChildren(h("div", { cls: "start" }, logo, h("h1", {}, "Put Defrost on your home screen"), h("div", { cls: "card" }, h("ol", {}, h("li", {}, "Copy the pairing code:", h("div", { cls: "btns" }, h("button", { cls: "btn main", on: { click: async () => { try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (_) { box.value = text; box.select(); toast("Copy it from the box below.", false); } } } }, "Copy code"))),
+      h("li", {}, "Tap Share, then Add to Home Screen."), h("li", {}, "Open Defrost from your home screen and tap Paste code."))), box, h("button", { cls: "btn", on: { click: () => pairUp(code) } }, "Use it in the browser instead"), h("p", { cls: "s" }, "Notifications only work from the home screen. The code works for 15 minutes.")));
+  }
+  $("page").replaceChildren(h("div", { cls: "start" }, logo, h("h1", {}, "Connect to ICE on your PC"), h("p", {}, "In ICE, open Defrost, choose Pair a phone and scan the code. Already copied it?"),
+    h("button", { cls: "btn main", on: { click: async () => { try { go(await navigator.clipboard.readText()); } catch (_) { box.focus(); toast("Paste the code into the box.", false); } } } }, "Paste code"), box, h("button", { cls: "btn", on: { click: () => go(box.value) } }, "Connect")));
+}
+async function pairUp(p) { await ICE.db.clear(); p.next = ICE.b64u(crypto.getRandomValues(new Uint8Array(32))); await ICE.db.set("pair", p); history.replaceState(null, "", "/"); await begin(p); }
+
+// --- drawing -----------------------------------------------------------------------------------------------------
+const TABS = [["home", "Home", "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"], ["bots", "Automations", "M13 2L4 14h7l-1 8 9-12h-7z"], ["runs", "Runs", "M4 6h16M4 12h16M4 18h10"], ["account", "Account", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6"], ["more", "More", "M5 12h.01M12 12h.01M19 12h.01"]];
+function head() {
+  if (!S.pair) return;
+  const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : !S.on ? ["bad", "PC offline"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
+  $("top").replaceChildren(h("span", { cls: "name" }, "DEFROST"), h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
+}
+let drawn = "";
+function draw(force) { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => paint(force)); }
+function paint(force) {
+  if (!S.pair) return;
+  head();
+  if (S.link === "unpaired") { drawn = ""; $("tabs").replaceChildren(); return $("page").replaceChildren(h("div", { cls: "start" }, h("h1", {}, "This phone isn't paired any more"), h("p", {}, "The code ran out, or the phone was removed in ICE. Pair it again from ICE's Defrost page."), h("button", { cls: "btn main", on: { click: forget } }, "Start over"))); }
+  const sig = JSON.stringify([S.tab, S.on, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size]);
+  if (!force && sig === drawn) return;
+  if (document.querySelector(".sw.wait")) return;                       // a switch is waiting for its answer
+  drawn = sig;
+  const y = scrollY, f = document.activeElement && document.activeElement.getAttribute("aria-label");
+  $("page").replaceChildren(...P[S.tab]().flat(3).filter(Boolean));
+  if (!$("tabs").children.length) $("tabs").replaceChildren(...TABS.map(([k, n, d]) => { const v = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); v.setAttribute("viewBox", "0 0 24 24"); p.setAttribute("d", d); if (k === "more") p.setAttribute("stroke-width", "3"); v.append(p); return h("button", { "data-k": k, on: { click: () => { S.tab = k; scrollTo(0, 0); draw(true); } } }, v, n); }));
+  for (const b of $("tabs").children) b.dataset.k === S.tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  scrollTo(0, y); if (f) { const e = [...document.querySelectorAll("[aria-label]")].find((x) => x.getAttribute("aria-label") === f); if (e) e.focus({ preventScroll: true }); }
+  tick();
+}
+async function begin(p) {
+  S.pair = p; S.key = await ICE.keyOf(p);
+  try { const l = await ICE.db.get("last"); if (l) Object.assign(S, l); for (const [k, v] of (await ICE.db.get("pics")) || []) S.pics.set(k, v); } catch (_) { /* nothing kept */ }
+  $("page").replaceChildren(); draw(true); connect();
+}
+document.addEventListener("visibilitychange", () => { clearTimeout(idle); if (!document.hidden) { retry = 0; connect(); } else idle = setTimeout(() => { if (document.hidden && ws) { const w = ws; ws = null; S.on = false; S.link = "off"; w.close(); } }, 20000); });
+addEventListener("online", () => { retry = 0; connect(); });
+setInterval(() => { if (!document.hidden) { tick(); } }, 1000);
+setInterval(() => { if (ws && ws.readyState === 1) ws.send("ping"); }, 30000);
+(async () => {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  const code = ICE.parse(location.hash); if (code) history.replaceState(null, "", "/");
+  let p = null; try { p = await ICE.db.get("pair"); } catch (_) { /* private mode */ }
+  if (code && !(ios && !app)) return pairUp(code);
+  if (p && !code) return begin(p);
+  start(code);
+})();
