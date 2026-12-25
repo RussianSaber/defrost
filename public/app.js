@@ -44,8 +44,11 @@ function img(key, box) {
 }
 function askPics() {
   const all = [...want].filter((k) => !S.pics.has(k)); want = new Set();
-  for (let i = 0; i < all.length; i += 24) send("icons", all.slice(i, i + 24), { quiet: true });
+  for (let i = 0; i < all.length; i += 24) { const part = all.slice(i, i + 24); send("icons", part, { quiet: true }).then((o) => { if (o && o.icons) later(part.filter((k) => !(k in o.icons) && !k.startsWith("art:"))); }); }
 }
+// a picture ICE is still fetching: asked for again a few times
+const tries = new Map();
+function later(keys) { const again = keys.filter((k) => { const n = (tries.get(k) || 0) + 1; tries.set(k, n); return n < 5; }); if (again.length) setTimeout(() => { again.forEach((k) => want.add(k)); askPics(); }, 2500); }
 
 // --- ICE's look: its letters, colours and season (1.164.24) ----------------------------------------------
 let font = null, sheet = null;
@@ -134,7 +137,7 @@ function send(op, a, o = {}) {
   return new Promise((done) => {
     if (!S.on) { if (!o.quiet) toast("Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
-      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts) ? o2 : ok); };
+      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts || o2.page || o2.icons) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
       S.busy.set(n, end);
     });
@@ -195,6 +198,7 @@ P.account = () => {
   const A = S.acct; if (!A || !A.chars.length) return [none("Waiting for a save from ICE.")];
   const me = S.live && S.live.game.who, out = [];
   out.push(h("div", { cls: "card s" }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
+  if (A.info) out.push(H("Look it up"), h("div", { cls: "two look" }, A.info.map((p) => h("button", { cls: "card row", c: p.c, on: { click: () => look(p) } }, pic(p.i, p.n), T(p.n, 9)))));
   out.push(H("Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip", c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
   for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
   out.push(H("Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
@@ -249,6 +253,37 @@ async function trip(d, name) {
     list.replaceChildren(...(near.length ? [H("Where the others are"), ...near.map(card)] : []), H("All open maps"), ...[1, 2, 3, 4, 5, 6, 7].filter((w) => A.some((r) => r.w === w)).map((w) => { const e = h("details", { cls: "world" }, h("summary", { cls: "row" }, h("span", { cls: "t grow" }, "World " + w), h("span", { cls: "when" }, `${A.filter((r) => r.w === w).length} maps`))); e.addEventListener("toggle", () => { if (e.open && e.children.length < 2) e.append(...A.filter((r) => r.w === w).map(card)); }); return e; }));
   };
   box.oninput = show; d.put(hd, o.places.sure ? null : h("p", { cls: "s" }, "ICE couldn't check which maps are open to them, so some may not work."), box, list); show();
+}
+
+// --- info pages (1.164.45): ICE works them out, this draws them ------------------------------------------------
+const eye = "IntersectionObserver" in window ? new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { eye.unobserve(e.target); img(e.target.dataset.want, e.target); } }, { rootMargin: "300px" }) : null;
+function shy(key, name) {                                           // a picture that's only asked for once it's near the screen
+  const b = h("span", { cls: "pic", "aria-hidden": "true" }, (name || "?").trim().slice(0, 1).toUpperCase());
+  if (key) { if (S.pics.get(key) || !eye) img(key, b); else { b.dataset.want = key; eye.observe(b); } } return b;
+}
+const KIND = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)", faint: "var(--faint)" };
+function look(p) {
+  const d = pane(p.n, "info"), ids = p.tabs ? p.tabs.map((t) => ["m:" + t, t]) : [[p.id, p.n]], kept = {};
+  const go = async (id) => {
+    const tabs = p.tabs ? h("div", { cls: "tabs" }, ids.map(([k, t]) => h("button", { cls: "do" + (k === id ? " on" : ""), "aria-pressed": String(k === id), on: { click: () => k !== id && go(k) } }, h("span", {}, t)))) : null, x = tabs ? (d.querySelector(".tabs") || {}).scrollLeft || 0 : 0;
+    const again = h("button", { cls: "x", "aria-label": "Refresh", on: { click: () => { delete kept[id]; go(id); } } }, "↻"), hd = h("div", { cls: "row top" }, pic(p.i, p.n), h("div", { cls: "grow" }, T(p.n, 13)), again, shut(d)), put = (...b) => { d.put(hd, tabs, ...b); if (tabs) tabs.scrollLeft = x; };
+    d.at = id;
+    if (!kept[id]) { put(none("Asking ICE…")); const o = await send("info", id); if (d.gone || d.at !== id) return; if (!o || !o.page) return put(none("That didn't work. Try the arrow at the top.")); kept[id] = o.page; }
+    const G = kept[id], box = G.find ? h("input", { cls: "find", placeholder: "Search", "aria-label": "Search", autocomplete: "off", autocorrect: "off", spellcheck: "false" }) : null, list = h("div", {});
+    const tile = (r) => h("div", { cls: "tile" }, shy(r.i, r.n), h("b", { cls: "n" }, r.v), h("span", {}, r.n));
+    const line = (r, i, all) => [r.g && (!i || all[i - 1].g !== r.g) ? h("div", { cls: "grp" }, r.g) : null, h("div", { cls: "line row", c: KIND[r.k] || "var(--text)" }, r.i ? shy(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "t" }, r.n), r.s ? h("div", { cls: "s" }, r.s) : null), r.r ? h("b", { cls: "big n" }, r.r) : null)];
+    const show = () => {
+      const q = box ? box.value.trim().toLowerCase() : "", hit = (r) => !q || r.n.toLowerCase().includes(q) || (r.s || "").toLowerCase().includes(q) || (r.g || "").toLowerCase().includes(q);
+      const parts = G.secs.map((s) => { const all = (s.tiles || s.rows).filter(hit); if (!all.length) return null; const body = h("div", { cls: s.tiles ? "tiles" : "box" }), cut = s.tiles ? 120 : 40; let n = 0;
+        const more = h("button", { cls: "btn", on: { click: () => add() } }), add = () => { const part = all.slice(n, n + cut); body.append(...(s.tiles ? part.map(tile) : part.flatMap((r, i) => line(r, n + i, all)).filter(Boolean))); n += part.length; more.textContent = `Show more (${all.length - n} left)`; more.hidden = n >= all.length; }; add();
+        return [h("div", { cls: "with" }, H(s.t), h("span", { cls: "s cnt" }, q ? `${all.length} found` : s.x || "")), body, more]; }).filter(Boolean);
+      list.replaceChildren(...(parts.length ? parts.flat() : [q ? none("Nothing matches that.") : G.todo && G.todo.length ? "" : none("Nothing here yet.")]));
+    };
+    if (box) box.oninput = show;
+    put(G.stats && G.stats.length ? h("div", { cls: "chips" }, G.stats.map(([l, v]) => h("div", { cls: "chip", c: p.c }, h("span", { cls: "s" }, l), h("b", { cls: "n" }, v)))) : null,
+      G.todo && G.todo.length ? h("details", { cls: "card todos", open: G.todo.length < 4 }, h("summary", { cls: "t" }, "What to do next"), h("div", {}, G.todo.map(([x, k]) => h("div", { cls: "line s", c: KIND[k] || "var(--line)" }, x)))) : null, box, list); show();
+  };
+  go(ids[0][0]);
 }
 
 // --- an automation's settings (1.164.43): ICE sends the list, this only draws it --------------------------------
