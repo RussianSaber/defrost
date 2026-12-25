@@ -39,6 +39,7 @@ function img(key, box) {
   const p = S.pics.get(key);
   if (p) { box.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); return; }
   if (p === "") return;
+  box.dataset.pic = key;
   if (S.on && S.live) { want.add(key); clearTimeout(wantT); wantT = setTimeout(askPics, 120); }
 }
 function askPics() {
@@ -112,11 +113,12 @@ async function got(t) {
   else if (m.t === "subbed") { S.sub = m.on; draw(); }
   else if (m.t === "say") {
     const o = await ICE.unseal(S.key, S.pair, m.d, "pc");
-    if (o.icons) { for (const [k, v] of Object.entries(o.icons)) S.pics.set(k, v); savePics(); draw(); }
-    const f = S.busy.get(o.n); if (f) f(o.ok, o.x);
+    if (o.icons) { for (const [k, v] of Object.entries(o.icons)) S.pics.set(k, v); savePics(); draw(); for (const e of document.querySelectorAll("dialog [data-pic]")) if (S.pics.get(e.dataset.pic)) img(e.dataset.pic, e); }
+    if (o.note) toast(o.x, o.ok);
+    const f = S.busy.get(o.n); if (f) f(o.ok, o.x, o);
   }
 }
-async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); }
+async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); for (const e of document.querySelectorAll("dialog.sheet")) if (e.redo) e.redo(); }
 let keepT = null; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => ICE.db.set("last", { live: S.live, acct: S.acct, runs: S.runs, seen: S.seen }).catch(() => {}), 1500); };
 let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([k, v]) => v && (!k.startsWith("art:") || Object.values(((S.live || {}).look || {}).a || {}).includes(k)))).catch(() => {}), 1000); };
 // the first hello brings a key of this phone's own, so a pairing code works once
@@ -132,7 +134,7 @@ function send(op, a, o = {}) {
   return new Promise((done) => {
     if (!S.on) { if (!o.quiet) toast("Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
-      const end = (ok, x) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok); };
+      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
       S.busy.set(n, end);
     });
@@ -148,9 +150,9 @@ function sw(on, label, change, off) {
   return b;
 }
 const bar = (f, c) => h("div", { cls: "bar", c }, h("i", { w: Math.round(100 * Math.min(1, Math.max(0, f))) + "%" }));
-function ask(title, text, yes) {
+function ask(title, text, yes, more) {
   return new Promise((done) => {
-    const d = h("dialog", { "aria-label": title }, h("div", { cls: "t" }, title), h("p", { cls: "s" }, text),
+    const d = h("dialog", { "aria-label": title }, h("div", { cls: "t" }, title), h("p", { cls: "s" }, text), more,
       h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => d.close() } }, "Cancel"), h("button", { cls: "btn main", on: { click: () => { d.returnValue = "y"; d.close("y"); } } }, yes)));
     d.onclose = () => { d.remove(); done(d.returnValue === "y"); };
     document.body.append(d); d.showModal();
@@ -171,9 +173,10 @@ P.home = () => {
   out.push(h("section", { cls: "card hero " + (off ? "off" : g.s === "bad" ? "bad" : g.s === "on" ? "" : "off") },
     h("div", { cls: "row" }, h("div", { cls: "grow" }, T(text, 15, "big"), h("div", { cls: "s" }, sub),
       !off && g.s === "on" && g.free !== null ? h("div", { cls: "s" }, `${g.free} bag slots free` + (g.drops ? ` · ${g.drops} drops on the ground` : "")) : null), g.who ? who : null),
-    may.control ? h("div", { cls: "btns" },
+    may.control || may.pic ? h("div", { cls: "btns" }, !may.control ? null :
       h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
-      may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null) : null));
+      may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null,
+      may.pic ? h("button", { cls: "btn", disabled: off, on: { click: watch } }, "See the game") : null) : null));
   const run = q.filter((i) => i.s === "running");
   if (run.length) out.push(H("Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), live("b", i.b, "when")),
     i.e ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
@@ -195,9 +198,71 @@ P.account = () => {
   out.push(H("Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip", c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
   for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
   out.push(H("Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
-    return h("div", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col }, f, T(c.n, 10), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "s" }, "On screen") : c.since ? h("div", { cls: "s" }, "Away ", live("b", c.since)) : null); })));
+    return h("button", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col, "aria-label": c.n, on: { click: () => person(c.n) } }, f, T(c.n, 10), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "s" }, "On screen") : c.since ? h("div", { cls: "s" }, "Away ", live("b", c.since)) : null); })));
   return out;
 };
+
+// --- one character (1.164.42) ------------------------------------------------------------------------------
+function pane(name, cls) {
+  const d = h("dialog", { cls: "sheet " + (cls || ""), "aria-label": name }), body = h("div", { cls: "in" });
+  d.append(body); d.onclose = () => { d.remove(); d.gone = true; };
+  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
+  document.body.append(d); d.showModal(); d.put = (...x) => { body.replaceChildren(...x.flat(3).filter(Boolean)); d.scrollTop = 0; tick(); }; return d;
+}
+const shut = (d) => h("button", { cls: "x", "aria-label": "Close", on: { click: () => d.close() } }, "✕");
+function person(name) {
+  const d = pane(name); let was = "";
+  d.redo = () => {
+  const c = S.acct.chars.find((x) => x.n === name), me = S.live && S.live.game.who, on = name === me, may = (S.live && S.live.may) || {}, off = !S.on || !may.chars, f = h("div", { cls: "face" });
+  if (!c) return;
+  img(c.p, f); if (!f.firstChild) img(c.i, f);
+  const busy = S.live && S.live.queue.some((i) => i.s === "running"), aa = S.live && S.live.game.aa;
+  const sig = JSON.stringify([me, may, off, busy, aa, c]); if (sig === was || d.querySelector(".sw.wait")) return; was = sig;
+  d.put(h("div", { cls: "row top" }, f, h("div", { cls: "grow" }, T(c.n, 14), h("div", { cls: "tag", c: c.col }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, (c.what ? `${c.act}: ${c.what}` : c.act) + " · " + c.map), h("div", { cls: "s" }, on ? "On screen now" : c.since ? ["Away ", live("b", c.since)] : "")), shut(d)),
+    may.chars === undefined ? h("p", { cls: "s" }, "Moving characters needs a newer ICE on your PC.") : !may.chars ? h("p", { cls: "s" }, "Moving characters is off. You can allow it on ICE's Defrost page.") : [
+      on ? (aa === null || aa === undefined ? null : h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Auto"), h("div", { cls: "s" }, aa ? "Fighting on their own" : "Standing still, or skilling")), sw(aa, "Auto", async (to) => (await ask(to ? "Turn Auto on?" : "Turn Auto off?", to ? `${name} goes after monsters.` : `${name} stops fighting.`, to ? "Turn on" : "Turn off")) && send("mode", { on: to }), off || busy))) : null,
+      h("div", { cls: "btns" }, on ? null : h("button", { cls: "btn main", disabled: off || busy, on: { click: async () => { if (await ask(`Play ${name}?`, "ICE switches to them, sends their AFK gains to storage and turns Auto on if they're fighting.", "Play")) { d.close(); send("play", { n: name }); } } } }, "Play them"),
+        h("button", { cls: "btn", disabled: off || busy, on: { click: () => trip(d, name) } }, "Send somewhere")),
+      busy ? h("p", { cls: "s" }, "An automation is running. This works again when it's done.") : null]);
+  };
+  d.redo();
+}
+async function trip(d, name) {
+  const back = h("button", { cls: "x", "aria-label": "Back", on: { click: () => { d.close(); person(name); } } }, "‹"), hd = h("div", { cls: "row top" }, back, h("div", { cls: "grow" }, T("Send " + name, 13), h("div", { cls: "s" }, "Where to?")), shut(d));
+  d.redo = null; d.put(hd, none("Asking the game which maps are open…"));
+  const o = await send("places", name); if (d.gone) return;
+  if (!o || !o.places) { d.put(hd, none("That didn't work. Close this and try again.")); return; }
+  const A = o.places.rows, box = h("input", { cls: "find", placeholder: "Find a map or monster", "aria-label": "Find a map or monster", autocomplete: "off", autocorrect: "off", spellcheck: "false" }), list = h("div", {});
+  const go = async (r, t) => {
+    const me = S.live && S.live.game.who, other = name !== me && me; let ret = !!other;
+    const more = other ? h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, `Then back to ${me}`), h("div", { cls: "s" }, `${name} carries on while away.`)), sw(true, `Then back to ${me}`, async (to) => { ret = to; return true; })) : null;
+    if (!(await ask(`Send ${name} to ${r.n}?`, t ? `To ${t.do[0].toLowerCase() + t.do.slice(1)}. AFK gains go to storage.` : "They just go there. AFK gains go to storage.", "Send", more))) return;
+    d.close(); send("send", { n: name, m: r.m, raw: t ? t.raw : "Nothing", back: ret });
+  };
+  const card = (r) => h("div", { cls: "card place" }, h("div", { cls: "row" }, h("div", { cls: "t grow" }, r.n), h("span", { cls: "when" }, r.town ? "Town" : "W" + r.w)), r.who.length ? h("div", { cls: "s" }, "Here: " + r.who.join(", ")) : null,
+    h("div", { cls: "todo" }, r.t.map((t) => h("button", { cls: "do", on: { click: () => go(r, t) } }, pic(t.i, t.do), h("span", {}, t.do))), h("button", { cls: "do", on: { click: () => go(r, null) } }, h("span", {}, "Just go there"))));
+  const show = () => {
+    const q = box.value.trim().toLowerCase();
+    if (q) { const hit = A.filter((r) => r.n.toLowerCase().includes(q) || r.t.some((t) => t.do.toLowerCase().includes(q))).slice(0, 30); return list.replaceChildren(...(hit.length ? hit.map(card) : [none("No open map matches that.")])); }
+    const near = A.filter((r) => r.who.some((w) => w !== name) && !r.town);
+    list.replaceChildren(...(near.length ? [H("Where the others are"), ...near.map(card)] : []), H("All open maps"), ...[1, 2, 3, 4, 5, 6, 7].filter((w) => A.some((r) => r.w === w)).map((w) => { const e = h("details", { cls: "world" }, h("summary", { cls: "row" }, h("span", { cls: "t grow" }, "World " + w), h("span", { cls: "when" }, `${A.filter((r) => r.w === w).length} maps`))); e.addEventListener("toggle", () => { if (e.open && e.children.length < 2) e.append(...A.filter((r) => r.w === w).map(card)); }); return e; }));
+  };
+  box.oninput = show; d.put(hd, o.places.sure ? null : h("p", { cls: "s" }, "ICE couldn't check which maps are open to them, so some may not work."), box, list); show();
+}
+
+// --- the game's picture -------------------------------------------------------------------------------------
+function watch() {
+  const d = pane("The game", "game"), im = h("img", { alt: "The game right now" }), at = h("span", { cls: "s grow" }, "Taking a picture…"); let run = false, busy = false;
+  const snap = async () => {
+    if (busy || d.gone) return; busy = true;
+    const o = await send("shot", null, { quiet: run }); busy = false; if (d.gone) return;
+    if (o && o.shot) { im.src = "data:image/jpeg;base64," + o.shot; im.classList.add("on"); at.replaceChildren("Taken ", h("span", { "data-m": "a", "data-at": o.t }, ago(o.t))); } else if (!im.src) at.textContent = "No picture.";
+    if (run) setTimeout(snap, o ? 2000 : 5000);
+  };
+  const again = h("button", { cls: "btn", on: { click: snap } }, "New picture");
+  d.put(h("div", { cls: "row top" }, h("div", { cls: "grow" }, T("The game", 13)), shut(d)), h("div", { cls: "frame" }, im), h("div", { cls: "row under" }, at, h("span", { cls: "t" }, "Keep updating"), sw(false, "Keep updating", async (to) => { run = to; again.disabled = to; if (to) snap(); return true; })), h("div", { cls: "btns" }, again), h("p", { cls: "s" }, "Turn your phone sideways to see it bigger."));
+  snap();
+}
 
 P.runs = () => {
   const R = S.runs; if (!R) return [none("Waiting for ICE.")];

@@ -71,3 +71,14 @@ details.ic { padding-left: 0; } details.ic > summary { padding-left: 4px; } deta
 .none { text-align: center; color: var(--soft); padding: 26px 10px; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .icelogo { display: block; width: min(230px, 62vw); height: auto; margin: 2px auto 12px; }
+
+/* sheets: one character, a trip, the game's picture */
+button.char { width: 100%; font: inherit; line-height: 1.4; color: inherit; } button.char:active { transform: scale(.98); }
+dialog.sheet { width: min(100vw, 560px); max-width: none; max-height: 88dvh; margin: auto auto 0; border-radius: 22px 22px 0 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; } .sheet .in { padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
+.sheet .top { position: sticky; top: 0; z-index: 2; background: var(--card); margin: -16px -16px 6px; padding: 14px 16px 10px; } .sheet .face { width: 84px; flex: none; display: grid; place-items: end center; } .sheet .face img { max-height: 70px; max-width: 84px; image-rendering: pixelated; } .sheet p.s { margin-top: 12px; }
+.x { width: 44px; height: 44px; flex: none; border-radius: 12px; background: var(--raised); font-size: 18px; } .sheet .line { margin-top: 6px; }
+.find { width: 100%; min-height: 48px; border-radius: 13px; border: 1px solid var(--line); background: var(--bg); padding: 0 14px; margin: 4px 0 10px; font-size: 16px; }
+.place { margin-bottom: 9px; background: var(--raised); padding: 11px 12px; } .todo { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; } .do { display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 4px 12px 4px 7px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 14px; font-weight: 600; text-align: left; } .do:last-child { padding-left: 12px; color: var(--soft); } .do .pic { width: 30px; height: 30px; } .do .pic img { max-width: 26px; max-height: 26px; }
+.world { border: 1px solid var(--line); border-radius: 13px; margin-bottom: 9px; } .world > .place { margin: 0 9px 9px; padding: 11px 12px; } .world > summary { padding: 13px 14px; }
+.frame { background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; } .frame img { width: 100%; height: 100%; object-fit: contain; display: block; opacity: 0; } .frame img.on { opacity: 1; } .under { margin-top: 12px; }
+@media (orientation: landscape) { dialog.game { width: 100vw; max-height: 100dvh; border-radius: 0; margin: 0; } .game .frame { height: calc(100dvh - 130px); aspect-ratio: auto; } }
