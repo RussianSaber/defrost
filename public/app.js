@@ -134,7 +134,7 @@ function send(op, a, o = {}) {
   return new Promise((done) => {
     if (!S.on) { if (!o.quiet) toast("Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
-      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places) ? o2 : ok); };
+      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
       S.busy.set(n, end);
     });
@@ -206,10 +206,11 @@ P.account = () => {
 function pane(name, cls) {
   const d = h("dialog", { cls: "sheet " + (cls || ""), "aria-label": name }), body = h("div", { cls: "in" });
   d.append(body); d.onclose = () => { d.remove(); d.gone = true; };
-  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
+  d.leave = async () => { if (!d.dirty || !d.dirty() || await ask("Leave without saving?", "Your changes aren't in ICE yet.", "Leave")) d.close(); };
+  d.addEventListener("click", (e) => { if (e.target === d) d.leave(); }); d.addEventListener("cancel", (e) => { if (e.target === d && d.dirty && d.dirty()) { e.preventDefault(); d.leave(); } });
   document.body.append(d); d.showModal(); d.put = (...x) => { body.replaceChildren(...x.flat(3).filter(Boolean)); d.scrollTop = 0; tick(); }; return d;
 }
-const shut = (d) => h("button", { cls: "x", "aria-label": "Close", on: { click: () => d.close() } }, "✕");
+const shut = (d) => h("button", { cls: "x", "aria-label": "Close", on: { click: () => d.leave() } }, "✕");
 function person(name) {
   const d = pane(name); let was = "";
   d.redo = () => {
@@ -250,6 +251,46 @@ async function trip(d, name) {
   box.oninput = show; d.put(hd, o.places.sure ? null : h("p", { cls: "s" }, "ICE couldn't check which maps are open to them, so some may not work."), box, list); show();
 }
 
+// --- an automation's settings (1.164.43): ICE sends the list, this only draws it --------------------------------
+async function options(b) {
+  const d = pane(b.id + " settings", "opts"), hd = h("div", { cls: "row top" }, pic(b.i, b.id), h("div", { cls: "grow" }, T(b.id, 13), h("div", { cls: "s" }, "Settings")), shut(d));
+  let F = null, draft = {}; d.dirty = () => Object.keys(draft).length > 0;
+  d.put(hd, none("Asking ICE…"));
+  const o = await send("opts", b.id); if (d.gone) return;
+  if (!o || !o.opts) return d.put(hd, none("That didn't work. Close this and try again."));
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const list = h("div", {}), foot = h("div", { cls: "btns save" });
+  const show = () => {
+    const rows = new Map(F.groups.flatMap((g) => g.rows).map((r) => [r.k, r])), val = (r) => r.k in draft ? draft[r.k] : r.v;
+    const seen = (r) => { if (!r.when) return true; const p = rows.get(r.when[0]); return !p || (seen(p) && r.when[1].includes(val(p))); };
+    const set = (r, v, stay) => { if (same(v, r.v)) delete draft[r.k]; else draft[r.k] = v; stay ? bar2() : show(); };
+    const bar2 = () => { const n = Object.keys(draft).length; foot.hidden = !n; foot.replaceChildren(h("button", { cls: "btn", on: { click: () => { draft = {}; show(); } } }, "Undo"), h("button", { cls: "btn main", disabled: !S.on, on: { click: save } }, `Save ${n} change${n === 1 ? "" : "s"}`)); };
+    const what = (r) => h("div", { cls: "grow" }, h("div", { cls: "t" }, r.l), r.note ? h("div", { cls: "s" }, r.note) : null);
+    const draw1 = (r) => {
+      const v = val(r), cls = "line opt" + (r.k in draft ? " new" : "");
+      if (r.t === "b") return h("div", { cls: cls + " row" }, what(r), sw(v, r.l, async (to) => { set(r, to); return true; }));
+      if (r.t === "n") {
+        const whole = Number.isInteger(r.st) && Number.isInteger(r.lo), fix = (x) => { x = Math.min(r.hi, Math.max(r.lo, x)); return whole ? Math.round(x) : Math.round(x * 100) / 100; };
+        const box = h("input", { value: String(v), inputmode: whole ? "numeric" : "decimal", "aria-label": r.l, autocomplete: "off" });
+        const step = (by) => { const x = fix(Number(box.value.replace(",", ".")) + by || r.lo); box.value = String(x); set(r, x, true); };
+        box.onchange = () => { const x = Number(box.value.trim().replace(",", ".")); set(r, box.value.trim() && !Number.isNaN(x) ? fix(x) : r.v); }; box.onfocus = () => box.select();
+        return h("div", { cls: cls + " row wrap" }, what(r), h("div", { cls: "num" }, h("button", { "aria-label": "Less", on: { click: () => step(-r.st) } }, "−"), box, h("button", { "aria-label": "More", on: { click: () => step(r.st) } }, "+"), r.u ? h("span", { cls: "s" }, r.u) : null));
+      }
+      if (r.t === "a") { const box = h("input", { cls: "amt", value: String(v), "aria-label": r.l, autocomplete: "off", autocapitalize: "characters", spellcheck: "false" }); box.onchange = () => set(r, box.value.trim() || r.v); box.onfocus = () => box.select(); return h("div", { cls: cls + " row wrap" }, what(r), box); }
+      if (r.t === "c") { const s = h("select", { "aria-label": r.l }, r.o.map(([c, w], i) => h("option", { value: String(i) }, w))), at = r.o.findIndex(([c]) => c === v); s.value = String(at); s.onchange = () => set(r, r.o[+s.value][0]); return h("div", { cls }, what(r), s); }
+      if (r.t === "m") return h("div", { cls }, what(r), h("div", { cls: "picks" }, r.o.map(([c, w]) => { const on = v.includes(c); return h("button", { cls: "do" + (on ? " on" : ""), "aria-pressed": String(on), on: { click: () => set(r, r.o.map((x) => x[0]).filter((x) => x === c ? !on : v.includes(x))) } }, h("span", {}, w)); })));
+      return null;                                                      // a kind this Defrost doesn't know yet
+    };
+    const y = d.scrollTop; list.replaceChildren(...F.groups.map((g) => [g.t, g.rows.filter(seen)]).filter((g) => g[1].length).flatMap(([t, rs]) => [H(t), h("div", { cls: "box" }, rs.map(draw1))])); bar2(); d.scrollTop = y;
+  };
+  const save = async () => {
+    foot.querySelectorAll("button").forEach((e) => { e.disabled = true; });
+    const r = await send("opt", { id: b.id, set: draft }); if (d.gone) return;
+    if (r && r.opts) { F = r.opts; draft = {}; } show();
+  };
+  F = o.opts; d.put(hd, list, foot); show();
+}
+
 // --- the game's picture -------------------------------------------------------------------------------------
 function watch() {
   const d = pane("The game", "game"), im = h("img", { alt: "The game right now" }), at = h("span", { cls: "s grow" }, "Taking a picture…"); let run = false, busy = false;
@@ -288,7 +329,8 @@ P.bots = () => {
   if (!may.control) out.push(h("div", { cls: "card s" }, "Phones can only look right now. You can change that on ICE's Defrost page."));
   out.push(h("div", { cls: "card row" }, h("div", { cls: "grow" }, T("All automations", 12), h("div", { cls: "s" }, L.auto ? (L.wait ? L.wait[0].toUpperCase() + L.wait.slice(1) : "Running on their own") : "Paused")), sw(L.auto, "All automations", (to) => send("auto", to), off)));
   const worlds = [...new Set(L.bots.map((b) => b.w))].sort((a, b) => a - b);
-  for (const w of worlds) out.push(H(w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card ic row" + (b.on ? "" : " dim"), c: b.on ? "var(--mint)" : "var(--faint)" }, pic(b.i, b.id), h("div", { cls: "grow" }, T(b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
+  for (const w of worlds) out.push(H(w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card ic row" + (b.on ? "" : " dim"), c: b.on ? "var(--mint)" : "var(--faint)" }, pic(b.i, b.id),
+    may.opts && b.opt ? h("button", { cls: "grow open", "aria-label": `${b.id} settings`, disabled: off, on: { click: () => options(b) } }, T(b.id), h("div", { cls: "s" }, (b.on ? "On" : "Off") + " · Settings ›")) : h("div", { cls: "grow" }, T(b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
     b.run ? h("button", { cls: "play", "aria-label": `Run ${b.id} now`, disabled: off || L.queue.some((i) => i.s === "running"), on: { click: () => send("run", b.id) } }, "▶") : null,
     sw(b.on, b.id, async (to) => { const ok = await send("set", { id: b.id, on: to }, {}); if (ok) b.on = to; return ok; }, off)))));
   return out;
