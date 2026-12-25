@@ -1,5 +1,5 @@
 importScripts("/core.js");
-const SHELL = "defrost-8", FILES = ["/", "/app.js", "/core.js", "/app.css", "/app.webmanifest", "/icon-192.png", "/logo.png", "/font.png", "/font.json"];
+const SHELL = "defrost-9", FILES = ["/", "/app.js", "/core.js", "/app.css", "/app.webmanifest", "/icon-192.png", "/logo.png", "/font.png", "/font.json"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== SHELL).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 // the newest copy when there's a connection, the kept one when there isn't
@@ -22,6 +22,6 @@ self.addEventListener("push", (e) => e.waitUntil((async () => {
       h = o.h; x = o.x; tag = o.r;
     }
   } catch (_) { /* the general text is shown */ }
-  await self.registration.showNotification(h, { body: x, tag, renotify: true, icon: "/icon-192.png", badge: "/badge.png" });
+  await self.registration.showNotification(h, { body: x, tag, renotify: true, icon: "/icon-192.png", badge: "/badge.png", data: { iceup: "n:ice", gameup: "n:game" }[tag] || "" });
 })()));
-self.addEventListener("notificationclick", (e) => { e.notification.close(); e.waitUntil(self.clients.matchAll({ type: "window" }).then((l) => l[0] ? l[0].focus() : self.clients.openWindow("/"))); });
+self.addEventListener("notificationclick", (e) => { e.notification.close(); e.waitUntil(self.clients.matchAll({ type: "window" }).then((l) => { const go = e.notification.data; if (!l[0]) return self.clients.openWindow(go ? "/?news=" + go : "/"); if (go) l[0].postMessage({ news: go }); return l[0].focus(); })); });

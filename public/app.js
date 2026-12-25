@@ -198,7 +198,7 @@ P.account = () => {
   const A = S.acct; if (!A || !A.chars.length) return [none("Waiting for a save from ICE.")];
   const me = S.live && S.live.game.who, out = [];
   out.push(h("div", { cls: "card s" }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
-  if (A.info) out.push(H("Look it up"), h("div", { cls: "two look" }, A.info.map((p) => h("button", { cls: "card row", c: p.c, on: { click: () => look(p) } }, pic(p.i, p.n), T(p.n, 9)))));
+  if (A.info) out.push(H("Look it up"), h("div", { cls: "two look" }, A.info.filter((p) => !p.at).map((p) => h("button", { cls: "card row", c: p.c, on: { click: () => look(p) } }, pic(p.i, p.n), T(p.n, 9)))));
   out.push(H("Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } return h("div", { cls: "chip", c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
   for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
   out.push(H("Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
@@ -262,8 +262,8 @@ function shy(key, name) {                                           // a picture
   if (key) { if (S.pics.get(key) || !eye) img(key, b); else { b.dataset.want = key; eye.observe(b); } } return b;
 }
 const KIND = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)", faint: "var(--faint)" };
-function look(p) {
-  const d = pane(p.n, "info"), ids = p.tabs ? p.tabs.map((t) => ["m:" + t, t]) : [[p.id, p.n]], kept = {};
+function look(p, first) {
+  const d = pane(p.n, "info"), ids = p.tabs ? p.tabs.map((t) => Array.isArray(t) ? t : ["m:" + t, t]) : [[p.id, p.n]], kept = {};
   const go = async (id) => {
     const tabs = p.tabs ? h("div", { cls: "tabs" }, ids.map(([k, t]) => h("button", { cls: "do" + (k === id ? " on" : ""), "aria-pressed": String(k === id), on: { click: () => k !== id && go(k) } }, h("span", {}, t)))) : null, x = tabs ? (d.querySelector(".tabs") || {}).scrollLeft || 0 : 0;
     const again = h("button", { cls: "x", "aria-label": "Refresh", on: { click: () => { delete kept[id]; go(id); } } }, "↻"), hd = h("div", { cls: "row top" }, pic(p.i, p.n), h("div", { cls: "grow" }, T(p.n, 13)), again, shut(d)), put = (...b) => { d.put(hd, tabs, ...b); if (tabs) tabs.scrollLeft = x; };
@@ -277,13 +277,15 @@ function look(p) {
       const parts = G.secs.map((s) => { const all = (s.tiles || s.rows).filter(hit); if (!all.length) return null; const body = h("div", { cls: s.tiles ? "tiles" : "box" }), cut = s.tiles ? 120 : 40; let n = 0;
         const more = h("button", { cls: "btn", on: { click: () => add() } }), add = () => { const part = all.slice(n, n + cut); body.append(...(s.tiles ? part.map(tile) : part.flatMap((r, i) => line(r, n + i, all)).filter(Boolean))); n += part.length; more.textContent = `Show more (${all.length - n} left)`; more.hidden = n >= all.length; }; add();
         return [h("div", { cls: "with" }, H(s.t), h("span", { cls: "s cnt" }, q ? `${all.length} found` : s.x || "")), body, more]; }).filter(Boolean);
+      if (G.notes) return list.replaceChildren(...G.notes.map((n, i) => h("details", { cls: "card note", open: i === 0 }, h("summary", { cls: "row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, n.t), h("div", { cls: "s" }, n.x))),
+        h("div", {}, n.p.map((s) => [s.h ? h("div", { cls: "grp" }, s.h) : null, s.l.length ? h("ul", {}, s.l.map((x) => h("li", {}, x))) : null]), n.u && n.u.startsWith("https://store.steampowered.com/") ? h("a", { href: n.u, target: "_blank", rel: "noopener" }, "Read it on Steam") : null))));
       list.replaceChildren(...(parts.length ? parts.flat() : [q ? none("Nothing matches that.") : G.todo && G.todo.length ? "" : none("Nothing here yet.")]));
     };
     if (box) box.oninput = show;
     put(G.stats && G.stats.length ? h("div", { cls: "chips" }, G.stats.map(([l, v]) => h("div", { cls: "chip", c: p.c }, h("span", { cls: "s" }, l), h("b", { cls: "n" }, v)))) : null,
       G.todo && G.todo.length ? h("details", { cls: "card todos", open: G.todo.length < 4 }, h("summary", { cls: "t" }, "What to do next"), h("div", {}, G.todo.map(([x, k]) => h("div", { cls: "line s", c: KIND[k] || "var(--line)" }, x)))) : null, box, list); show();
   };
-  go(ids[0][0]);
+  go(first || ids[0][0]);
 }
 
 // --- an automation's settings (1.164.43): ICE sends the list, this only draws it --------------------------------
@@ -377,6 +379,8 @@ P.more = () => {
     h("div", { cls: "s" }, !can ? (ios && !app ? "Add Defrost to your home screen first, then open it from there." : "This browser can't show notifications.") : blocked ? "Blocked. Allow notifications for Defrost in your phone's settings." : "When the game stops responding, a run fails, or your PC goes offline. You pick which on ICE's Defrost page.")),
     sw(S.sub, "Notifications", notify, !can || blocked || S.link !== "on"))));
   if (S.live && S.live.may && S.live.may.restart) out.push(H("The game"), h("div", { cls: "card row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Restart the game"), h("div", { cls: "s" }, "For when it's stuck or slow.")), h("button", { cls: "play", "aria-label": "Restart the game", disabled: !S.on, on: { click: restart } }, "↻")));
+  const nw = S.acct && S.acct.info && S.acct.info.find((p) => p.id === "news");
+  if (nw) out.push(H(nw.n), h("div", { cls: "two look" }, nw.tabs.map(([k, n]) => h("button", { cls: "card row", c: nw.c, disabled: !S.on, on: { click: () => look(nw, k) } }, h("div", { cls: "grow" }, h("div", { cls: "t" }, n), h("div", { cls: "s" }, "Patch notes"))))));
   const lk = (k, t, s) => h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, t), h("div", { cls: "s" }, s)), sw(S.look[k], t, setLook(k)));
   out.push(H("Look"), h("div", { cls: "card" }, lk("theme", "ICE's colours", "The theme you picked in ICE."), lk("season", "Season", "The scene, lights and snow, as ICE has them."), lk("letters", "ICE letters", "Titles in the logo's letters.")));
   out.push(H("This phone"), h("div", { cls: "card" }, h("div", { cls: "s" }, "Everything between this phone and your PC is encrypted with a key only those two have.", S.live ? ` Your PC runs ICE ${S.live.ver}.` : ""),
@@ -422,11 +426,14 @@ function head() {
   while ($("top").children.length > 1) $("top").lastChild.remove();
   $("top").append(h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
 }
-let drawn = "";
+let drawn = "", news = new URLSearchParams(location.search).get("news");
+// a tapped "there's an update" message opens its notes, once ICE is back
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.news) { news = e.data.news; draw(true); } });
+function openNews() { const p = news && S.on && S.link === "on" && S.acct && S.acct.info && S.acct.info.find((x) => x.id === "news"); if (!p || !p.tabs.some((t) => t[0] === news)) return; const k = news; news = null; if (location.search) history.replaceState(null, "", "/"); if (!document.querySelector("dialog")) look(p, k); }
 function draw(force) { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => paint(force)); }
 function paint(force) {
   if (!S.pair) return;
-  head(); wear();
+  head(); wear(); openNews();
   if (S.link === "unpaired") { drawn = ""; $("tabs").replaceChildren(); return $("page").replaceChildren(h("div", { cls: "start" }, h("h1", {}, "This phone isn't paired any more"), h("p", {}, "The code ran out, or the phone was removed in ICE. Pair it again from ICE's Defrost page."), h("button", { cls: "btn main", on: { click: forget } }, "Start over"))); }
   const sig = JSON.stringify([S.tab, S.on, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
   if (!force && sig === drawn) return;
