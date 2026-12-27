@@ -123,10 +123,10 @@ async function got(t) {
   if (t === "pong") return;
   const m = JSON.parse(t);
   if (m.t === "hello") {
-    retry = 0; S.on = m.on; S.stuck = false; S.said = (m.said || 0) / 1000; news1 = now() - 60; asked = 0; S.seen = m.seen / 1000; S.vapid = m.vapid; S.sub = m.sub; S.link = "on";
+    retry = 0; S.on = m.on; S.stuck = false; S.sure = false; S.said = (m.said || 0) / 1000; news1 = now() - 70; asked = 0; S.seen = m.seen / 1000; S.vapid = m.vapid; S.sub = m.sub; S.link = "on";
     for (const [s, d] of Object.entries(m.last || {})) await take(s, d);
     hi(); draw();
-  } else if (m.t === "state") { S.on = true; S.stuck = false; S.seen = S.said = news1 = now(); asked = 0; await take(m.s, m.d); draw(); }
+  } else if (m.t === "state") { S.on = true; S.stuck = false; S.sure = true; S.seen = S.said = news1 = now(); asked = 0; await take(m.s, m.d); draw(); }
   else if (m.t === "pc") { S.on = m.on; S.stuck = false; news1 = now() - 60; asked = 0; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of [...S.busy.values()]) b(false, "Your PC isn't connected."); draw(); redo(); }
   else if (m.t === "subbed") { S.sub = m.on; draw(); }
   else if (m.t === "say") {
@@ -438,7 +438,7 @@ async function pairUp(p) { await ICE.db.clear(); p.next = ICE.b64u(crypto.getRan
 const TABS = [["home", "Home", "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"], ["bots", "Automations", "M13 2L4 14h7l-1 8 9-12h-7z"], ["runs", "Runs", "M4 6h16M4 12h16M4 18h10"], ["account", "Account", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6"], ["more", "More", "M5 12h.01M12 12h.01M19 12h.01"]];
 function head() {
   if (!S.pair) return;
-  const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : S.stuck ? ["bad", "ICE is stuck"] : !S.on ? ["bad", "PC offline"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
+  const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : S.stuck ? ["bad", "ICE is stuck"] : !S.on ? ["bad", "PC offline"] : !S.sure ? ["warn", "Checking ICE"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
   if (!$("top").firstChild) $("top").append(h("img", { cls: "logo", src: "/logo.png", alt: "Defrost", width: 186, height: 56 }));
   while ($("top").children.length > 1) $("top").lastChild.remove();
   $("top").append(h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
@@ -452,7 +452,7 @@ function paint(force) {
   if (!S.pair) return;
   head(); wear(); openNews();
   if (S.link === "unpaired") { drawn = ""; $("tabs").replaceChildren(); return $("page").replaceChildren(h("div", { cls: "start" }, h("h1", {}, "This phone isn't paired any more"), h("p", {}, "The code ran out, or the phone was removed in ICE. Pair it again from ICE's Defrost page."), h("button", { cls: "btn main", on: { click: forget } }, "Start over"))); }
-  const sig = JSON.stringify([S.tab, S.on, S.stuck, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
+  const sig = JSON.stringify([S.tab, S.on, S.stuck, S.sure, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
   if (!force && sig === drawn) return;
   if (document.querySelector(".sw.wait")) return;                       // a switch is waiting for its answer
   drawn = sig;
