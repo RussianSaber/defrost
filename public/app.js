@@ -90,19 +90,25 @@ const setLook = (k) => async (to) => { S.look = { ...S.look, [k]: to }; await IC
 async function connect() {
   clearTimeout(timer);
   if (!S.pair || document.hidden || (ws && ws.readyState < 2)) return;
-  link("connecting");
+  link("connecting"); heard = now();
   const me = ws = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/ws/phone/${S.pair.room}`);
   me.onopen = async () => me.send(JSON.stringify({ t: "auth", id: S.pair.id, token: await ICE.token(S.pair) }));
-  me.onmessage = (e) => { if (me === ws) got(e.data).catch(() => {}); };
+  me.onmessage = (e) => { if (me !== ws) return; heard = now(); got(e.data).catch(() => {}); };
   me.onclose = (e) => {
     if (me !== ws) return;
-    ws = null; S.on = false;
+    ws = null; S.on = false; drop();
     if (e.code === 4003 && S.pair.next) return ICE.db.set("pair", { room: S.pair.room, id: S.pair.id, key: S.pair.next }).then(async () => { S.pair = await ICE.db.get("pair"); S.key = await ICE.keyOf(S.pair); connect(); });
     if (e.code === 4003) { link("unpaired"); return draw(); }
     link("off"); draw();
     if (!document.hidden) timer = setTimeout(connect, Math.min(30000, 1000 * 2 ** retry++) * (.8 + Math.random() * .4));
   };
 }
+const redo = () => { for (const e of document.querySelectorAll("dialog.sheet")) if (e.redo) e.redo(); };
+const drop = () => { setTimeout(redo); for (const b of [...S.busy.values()]) b(false, "The connection was lost. Try again."); };
+// a phone that changes network isn't told its connection is dead: no answer to a ping is the only sign
+let heard = 0;
+function lost() { const w = ws; if (!w) return; ws = null; S.on = false; drop(); link("off"); draw(); try { w.close(); } catch (_) { /* gone already */ } clearTimeout(timer); timer = setTimeout(connect, 1000); }
+function beat() { if (document.hidden || !ws) return; const quiet = now() - heard; if (quiet > 22) lost(); else if (quiet > 9 && ws.readyState === 1) ws.send("ping"); }
 const link = (s) => { S.link = s; head(); };
 async function got(t) {
   if (t === "pong") return;
@@ -112,7 +118,7 @@ async function got(t) {
     for (const [s, d] of Object.entries(m.last || {})) await take(s, d);
     hi(); draw();
   } else if (m.t === "state") { S.on = true; S.seen = now(); await take(m.s, m.d); draw(); }
-  else if (m.t === "pc") { S.on = m.on; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of S.busy.values()) b(false, "Your PC isn't connected."); draw(); }
+  else if (m.t === "pc") { S.on = m.on; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of [...S.busy.values()]) b(false, "Your PC isn't connected."); draw(); redo(); }
   else if (m.t === "subbed") { S.sub = m.on; draw(); }
   else if (m.t === "say") {
     const o = await ICE.unseal(S.key, S.pair, m.d, "pc");
@@ -121,7 +127,7 @@ async function got(t) {
     const f = S.busy.get(o.n); if (f) f(o.ok, o.x, o);
   }
 }
-async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); for (const e of document.querySelectorAll("dialog.sheet")) if (e.redo) e.redo(); }
+async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); redo(); }
 let keepT = null; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => ICE.db.set("last", { live: S.live, acct: S.acct, runs: S.runs, seen: S.seen }).catch(() => {}), 1500); };
 let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([k, v]) => v && (!k.startsWith("art:") || Object.values(((S.live || {}).look || {}).a || {}).includes(k)))).catch(() => {}), 1000); };
 // the first hello brings a key of this phone's own, so a pairing code works once
@@ -168,8 +174,8 @@ const P = {};
 P.home = () => {
   const L = S.live; if (!L) return [none(S.link === "on" && S.on ? "Waiting for ICE's first message." : "Nothing here yet. Open ICE on your PC.")];
   const g = L.game, may = L.may || {}, off = !S.on, q = L.queue || [], out = [];
-  const text = off ? "ICE is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
-  const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
+  const text = S.link !== "on" ? "This phone isn't connected" : off ? "Your PC is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
+  const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". The PC is off, ICE is closed or the internet there is down. What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
   const lk = ((L.look || {}).a || {}).logo, lp = lk && S.pics.get(lk);
   if (lp) out.push(h("img", { cls: "icelogo", src: "data:image/png;base64," + lp, alt: "ICE " + (L.ver || "") }));
   const who = h("div", { cls: "who" }); if (g.who) img("sprite:" + g.who, who);
@@ -180,14 +186,15 @@ P.home = () => {
       h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
       may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null,
       may.pic ? h("button", { cls: "btn", disabled: off, on: { click: watch } }, "See the game") : null) : null));
+  const still = (k, at, cls) => off ? h("span", { cls: "n " + (cls || "") }, span(Math.max(0, k === "u" ? at - S.seen : S.seen - at))) : live(k, at, cls);      // offline: the clocks stop where they were
   const run = q.filter((i) => i.s === "running");
-  if (run.length) out.push(H("Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), live("b", i.b, "when")),
-    i.e ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
+  if (run.length) out.push(H(off ? "Was running" : "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), still("b", i.b, "when")),
+    i.e && !off ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
   const next = q.filter((i) => !["running", "off"].includes(i.s)), order = { due: 0, held: 1, soon: 2, waiting: 3 };
   next.sort((a, b) => (order[a.s] ?? 4) - (order[b.s] ?? 4) || (a.u || 9e12) - (b.u || 9e12));
   const few = S.open.has("next") ? next : next.slice(0, 7);
-  out.push(H("Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card ic row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
-    i.s === "due" ? h("span", { cls: "when now" }, "due") : i.u ? live("u", i.u, "when" + (i.s === "held" ? " held" : "")) : h("span", { cls: "when" }, i.s === "held" ? "held" : "")))) : none("Nothing is planned."),
+  out.push(H(off ? "Was up next" : "Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card ic row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
+    i.s === "due" ? h("span", { cls: "when now" }, "due") : i.u ? still("u", i.u, "when" + (i.s === "held" ? " held" : "")) : h("span", { cls: "when" }, i.s === "held" ? "held" : "")))) : none("Nothing is planned."),
     next.length > 7 ? h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => { flip("next"); } } }, S.open.has("next") ? "Show fewer" : `Show all ${next.length}`)) : null);
   return out;
 };
@@ -203,7 +210,7 @@ P.account = () => {
     return h("div", { cls: "chip" + (w.gr ? " green" : ""), c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
   for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
   out.push(H("Characters"), h("div", { cls: "two" }, A.chars.map((c) => { const f = h("div", { cls: "face" }); if (S.pics.get(c.p)) img(c.p, f); else { img(c.p, f); if (!f.firstChild) img(c.i, f); }
-    return h("button", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col, "aria-label": c.n, on: { click: () => person(c.n) } }, f, T(c.n, 10), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "afk on" }, "Playing") : c.since ? h("div", { cls: "afk" }, "AFK ", live("b", c.since)) : null); })));
+    return h("button", { cls: "card char" + (c.n === me ? " me" : ""), c: c.col, "aria-label": c.n, on: { click: () => person(c.n) } }, f, T(c.n, 10), h("div", { cls: "tag" }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, c.what ? `${c.act}: ${c.what}` : c.act), h("div", { cls: "s" }, c.map), c.n === me ? h("div", { cls: "afk" + (S.on ? " on" : "") }, S.on ? "Playing" : "Was playing") : c.since ? h("div", { cls: "afk" }, "AFK ", live("b", c.since)) : null); })));
   return out;
 };
 
@@ -223,8 +230,8 @@ function person(name) {
   if (!c) return;
   img(c.p, f); if (!f.firstChild) img(c.i, f);
   const busy = S.live && S.live.queue.some((i) => i.s === "running"), aa = S.live && S.live.game.aa;
-  const sig = JSON.stringify([me, may, off, busy, aa, c]); if (sig === was || d.querySelector(".sw.wait")) return; was = sig;
-  d.put(h("div", { cls: "row top" }, f, h("div", { cls: "grow" }, T(c.n, 14), h("div", { cls: "tag", c: c.col }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, (c.what ? `${c.act}: ${c.what}` : c.act) + " · " + c.map), on ? h("div", { cls: "afk on" }, "Playing") : c.since ? h("div", { cls: "afk" }, "AFK ", live("b", c.since)) : null), shut(d)),
+  const sig = JSON.stringify([S.on, me, may, off, busy, aa, c]); if (sig === was || d.querySelector(".sw.wait")) return; was = sig;
+  d.put(h("div", { cls: "row top" }, f, h("div", { cls: "grow" }, T(c.n, 14), h("div", { cls: "tag", c: c.col }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, (c.what ? `${c.act}: ${c.what}` : c.act) + " · " + c.map), on ? h("div", { cls: "afk" + (S.on ? " on" : "") }, S.on ? "Playing" : "Was playing") : c.since ? h("div", { cls: "afk" }, "AFK ", live("b", c.since)) : null), shut(d)),
     may.chars === undefined ? h("p", { cls: "s" }, "Moving characters needs a newer ICE on your PC.") : !may.chars ? h("p", { cls: "s" }, "Moving characters is off. You can allow it on ICE's Defrost page.") : [
       on ? (aa === null || aa === undefined ? null : h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Auto"), h("div", { cls: "s" }, aa ? "Fighting on their own" : "Standing still, or skilling")), sw(aa, "Auto", async (to) => (await ask(to ? "Turn Auto on?" : "Turn Auto off?", to ? `${name} goes after monsters.` : `${name} stops fighting.`, to ? "Turn on" : "Turn off")) && send("mode", { on: to }), off || busy))) : null,
       h("div", { cls: "btns" }, on ? null : h("button", { cls: "btn main", disabled: off || busy, on: { click: async () => { if (await ask(`Play ${name}?`, "ICE switches to them, sends their AFK gains to storage and turns Auto on if they're fighting.", "Play")) { d.close(); send("play", { n: name }); } } } }, "Play them"),
@@ -452,10 +459,11 @@ async function begin(p) {
   try { const l = await ICE.db.get("last"); if (l) Object.assign(S, l); for (const [k, v] of (await ICE.db.get("pics")) || []) S.pics.set(k, v); } catch (_) { /* nothing kept */ }
   $("page").replaceChildren(); draw(true); connect();
 }
-document.addEventListener("visibilitychange", () => { clearTimeout(idle); if (!document.hidden) { retry = 0; connect(); } else idle = setTimeout(() => { if (document.hidden && ws) { const w = ws; ws = null; S.on = false; S.link = "off"; w.close(); } }, 20000); });
-addEventListener("online", () => { retry = 0; connect(); });
+document.addEventListener("visibilitychange", () => { clearTimeout(idle); if (!document.hidden) { retry = 0; if (ws) { heard = Math.max(heard, now() - 17); if (ws.readyState === 1) ws.send("ping"); } connect(); } else idle = setTimeout(() => { if (document.hidden && ws) { const w = ws; ws = null; S.on = false; S.link = "off"; w.close(); } }, 20000); });
+addEventListener("online", () => { retry = 0; lost(); connect(); });
+addEventListener("offline", lost);
 setInterval(() => { if (!document.hidden) { tick(); } }, 1000);
-setInterval(() => { if (ws && ws.readyState === 1) ws.send("ping"); }, 30000);
+setInterval(beat, 3000);
 (async () => {
   await loadFont(); try { S.look = { ...S.look, ...(await ICE.db.get("look")) }; } catch (_) { /* the usual look */ }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

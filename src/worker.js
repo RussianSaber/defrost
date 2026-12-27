@@ -6,11 +6,13 @@
 //
 //   /ws/pc/<room>      ICE:   {t:"host", key}  then  devices | state | say | push | opts
 //   /ws/phone/<room>   phone: {t:"auth", id, token}  then  cmd | sub | unsub
+// A PC that loses power or its internet never says goodbye, and its socket stays open here for a long time. So a PC
+// only counts as connected while its pings keep coming ("beat" = how often it sends one, in seconds).
 // A room belongs to the first PC that opens it. Unused rooms are deleted after 60 days.
 import { DurableObject } from "cloudflare:workers";
 import { newVapid, okSub, push } from "./push.js";
 
-const MAX = 300000, PHONES = 8, SECTIONS = 6, KEEP = 60 * 86400e3, AWAY = 5 * 60e3;
+const MAX = 300000, PHONES = 8, SECTIONS = 6, KEEP = 60 * 86400e3, AWAY = 5 * 60e3, QUIET = 5 * 60e3;
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 const okId = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,24}$/.test(s);
@@ -30,10 +32,37 @@ export class Room extends DurableObject {
     if (this.ctx.getWebSockets().length > PHONES * 3) return new Response("busy", { status: 429 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [pc ? "pc" : "phone"]);
-    server.serializeAttachment({ pc, ok: false, origin: new URL(req.url).origin });
+    server.serializeAttachment({ pc, ok: false, at: Date.now(), origin: new URL(req.url).origin });
     return new Response(null, { status: 101, webSocket: client });
   }
-  pcs() { return this.ctx.getWebSockets("pc").filter((w) => w.deserializeAttachment()?.ok); }
+  // when a socket was last heard: its last ping (answered without waking this up) or its last message
+  sign(w) { const t = this.ctx.getWebSocketAutoResponseTimestamp(w); return Math.max(t ? t.getTime() : 0, w.deserializeAttachment()?.at || 0); }
+  limit(w) { return ((w.deserializeAttachment()?.beat || 40) * 2 + (w.deserializeAttachment()?.beat ? 10 : 20)) * 1000; }
+  fresh(w) { return Date.now() - this.sign(w) <= this.limit(w); }
+  hosts() { return this.ctx.getWebSockets("pc").filter((w) => w.deserializeAttachment()?.ok); }
+  pcs() { return this.hosts().filter((w) => this.fresh(w)); }
+  // let go of everything that went silent, and tell the phones if that was the PC
+  async sweep() {
+    let left = false;
+    for (const w of this.ctx.getWebSockets("phone")) if (!this.fresh(w)) { this.shut(w); left = true; }
+    let at = 0;
+    for (const w of this.hosts()) if (!this.fresh(w)) { at = Math.max(at, this.sign(w)); this.shut(w); }
+    if (!this.hosts().length && (at || this.get("up"))) this.lost(at || this.get("seen") || Date.now());
+    else if (left) this.watching();
+  }
+  shut(w) { w.serializeAttachment({ ...(w.deserializeAttachment() || {}), ok: false }); try { w.close(4008, "went silent"); } catch (_) { /* already gone */ } }
+  lost(at) {
+    this.drop("up"); this.put("gone", at); this.put("seen", at);
+    for (const p of this.phones()) this.send(p, { t: "pc", on: false, seen: at });
+  }
+  // the next look: soon after the PC's next ping is overdue while a phone is open, every few minutes otherwise
+  async plan() {
+    const now = Date.now(), up = this.hosts(), gone = this.get("gone");
+    let at;
+    if (up.length) { at = Math.min(...up.map((w) => this.sign(w) + this.limit(w))) + 1000; if (!this.phones().length) at = Math.max(at, now + QUIET); }
+    else at = gone ? gone + AWAY : Math.max((this.get("seen") || 0) + KEEP, now + 3600e3);
+    await this.ctx.storage.setAlarm(Math.max(at, now + 1000));
+  }
   phones(id) { return this.ctx.getWebSockets("phone").filter((w) => { const a = w.deserializeAttachment(); return a?.ok && (!id || a.id === id); }); }
   send(ws, o) { try { ws.send(JSON.stringify(o)); } catch (_) { /* it's closing */ } }
   watching() { const ids = [...new Set(this.phones().map((w) => w.deserializeAttachment().id))]; for (const p of this.pcs()) this.send(p, { t: "watch", ids }); }
@@ -43,6 +72,7 @@ export class Room extends DurableObject {
     if (typeof raw !== "string" || raw.length > MAX + 1000) return ws.close(1009, "too big");
     let m; try { m = JSON.parse(raw); } catch (_) { return ws.close(1003, "not json"); }
     if (!m || typeof m !== "object") return ws.close(1003, "not json");
+    if (Date.now() - (a.at || 0) > 3000) ws.serializeAttachment({ ...a, at: Date.now() }), a.at = Date.now();
     if (!a.ok) return a.pc ? this.host(ws, a, m) : this.auth(ws, a, m);
     return a.pc ? this.fromPc(ws, a, m) : this.fromPhone(ws, a, m);
   }
@@ -52,27 +82,30 @@ export class Room extends DurableObject {
     const h = await sha(m.key), known = this.get("host");
     if (known && known !== h) return ws.close(4003, "not your room");
     if (!known) this.put("host", h);
-    for (const old of this.pcs()) old.close(4000, "another copy of ICE took over");
-    ws.serializeAttachment({ ...a, ok: true });
+    for (const old of this.hosts()) old.close(4000, "another copy of ICE took over");
+    ws.serializeAttachment({ ...a, ok: true, at: Date.now(), beat: Number.isInteger(m.beat) && m.beat >= 5 && m.beat <= 120 ? m.beat : 0 });
+    this.put("up", 1);
     this.drop("gone");
     this.put("seen", Date.now());
     this.put("origin", a.origin);
-    await this.ctx.storage.setAlarm(Date.now() + KEEP);
     if (!this.get("vapid")) this.put("vapid", await newVapid());
     this.send(ws, { t: "ready", subs: Object.keys(this.get("subs") || {}) });
     for (const p of this.phones()) this.send(p, { t: "pc", on: true });
     this.watching();
+    await this.plan();
   }
 
   async auth(ws, a, m) {
     const d = m.t === "auth" && okId(m.id) && typeof m.token === "string" ? (this.get("devices") || {})[m.id] : null;
     if (!d || d !== (await sha(m.token))) return ws.close(4003, "not paired");
     ws.serializeAttachment({ ...a, ok: true, id: m.id });
+    await this.sweep();
     const last = {};
     for (const [k, v] of this.ctx.storage.kv.list({ prefix: `s:${m.id}:` })) last[k.split(":")[2]] = v;
     this.send(ws, { t: "hello", on: this.pcs().length > 0, seen: this.get("seen") || 0, vapid: this.get("vapid")?.pub || null,
                     sub: !!(this.get("subs") || {})[m.id], last });
     this.watching();
+    await this.plan();
   }
 
   async fromPc(ws, a, m) {
@@ -110,7 +143,7 @@ export class Room extends DurableObject {
   async fromPhone(ws, a, m) {
     if (m.t === "cmd" && okText(m.d) && m.d.length < 20000) {
       const pcs = this.pcs();
-      if (!pcs.length) return this.send(ws, { t: "pc", on: false, seen: this.get("seen") || 0 });
+      if (!pcs.length) { await this.sweep(); await this.plan(); return this.send(ws, { t: "pc", on: false, seen: this.get("seen") || 0 }); }
       for (const p of pcs) this.send(p, { t: "cmd", from: a.id, d: m.d });
     } else if (m.t === "sub" && m.sub && okSub(m.sub)) {
       this.put("subs", { ...(this.get("subs") || {}), [a.id]: { endpoint: m.sub.endpoint, keys: { p256dh: m.sub.keys.p256dh, auth: m.sub.keys.auth } } });
@@ -136,25 +169,26 @@ export class Room extends DurableObject {
   async webSocketClose(ws) { await this.left(ws); }
   async webSocketError(ws) { await this.left(ws); }
   async left(ws) {
-    const a = ws.deserializeAttachment() || {};
+    const a = ws.deserializeAttachment() || {}, at = this.fresh(ws) ? Date.now() : this.sign(ws);
     ws.serializeAttachment({ ...a, ok: false });
     if (!a.ok) return;
     if (!a.pc) return this.watching();
-    if (this.pcs().length) return;
-    this.put("gone", Date.now());
-    this.put("seen", Date.now());
-    for (const p of this.phones()) this.send(p, { t: "pc", on: false, seen: Date.now() });
-    await this.ctx.storage.setAlarm(Date.now() + AWAY);
+    if (this.hosts().length || !this.get("host")) return;               // another one took over, or the room was forgotten
+    this.lost(at);
+    await this.plan();
   }
 
   async alarm() {
-    const gone = this.get("gone"), seen = this.get("seen") || 0;
-    if (gone && !this.pcs().length && this.get("offline") !== false) {
+    await this.sweep();
+    const gone = this.get("gone"), here = this.pcs().length > 0;
+    if (here) this.put("seen", Math.max(...this.pcs().map((w) => this.sign(w))));
+    if (!here && gone && Date.now() - gone < AWAY - 1000) return this.plan();
+    if (gone && !here && this.get("offline") !== false) {
       for (const id of Object.keys(this.get("subs") || {})) await this.notify(id, JSON.stringify({ k: "offline", at: gone }));
     }
     this.drop("gone");
-    if (!this.pcs().length && Date.now() - seen > KEEP - 1000) return this.ctx.storage.deleteAll();
-    await this.ctx.storage.setAlarm(Math.max(seen + KEEP, Date.now() + 3600e3));
+    if (!here && Date.now() - (this.get("seen") || 0) > KEEP - 1000) return this.ctx.storage.deleteAll();
+    await this.plan();
   }
 }
 
