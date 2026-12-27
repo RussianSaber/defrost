@@ -152,14 +152,14 @@ function send(op, a, o = {}) {
   return new Promise((done) => {
     if (!S.on && !(S.stuck && op === "shot")) { if (!o.quiet) toast(S.stuck ? "ICE isn't responding. It needs a restart." : "Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
-      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts || o2.page || o2.icons) ? o2 : ok); };
+      const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (o.why) o.why(ok, x); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts || o2.page || o2.icons) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
       S.busy.set(n, end);
     });
   });
 }
 let toastT = null;
-function toast(x, ok = true) { const e = $("toast"); e.textContent = x; e.className = "on" + (ok ? "" : " no"); clearTimeout(toastT); toastT = setTimeout(() => { e.className = ""; }, 4200); }
+function toast(x, ok = true) { const e = $("toast"); const top = [...document.querySelectorAll("dialog[open]")].pop() || document.body; if (e.parentNode !== top) top.append(e); e.textContent = x; e.className = "on" + (ok ? "" : " no"); clearTimeout(toastT); toastT = setTimeout(() => { e.className = ""; }, 4200); }
 
 // --- pieces ------------------------------------------------------------------------------------------------
 function sw(on, label, change, off) {
@@ -172,7 +172,7 @@ function ask(title, text, yes, more) {
   return new Promise((done) => {
     const d = h("dialog", { "aria-label": title }, h("div", { cls: "t" }, title), h("p", { cls: "s" }, text), more,
       h("div", { cls: "btns" }, h("button", { cls: "btn", on: { click: () => d.close() } }, "Cancel"), h("button", { cls: "btn main", on: { click: () => { d.returnValue = "y"; d.close("y"); } } }, yes)));
-    d.onclose = () => { d.remove(); done(d.returnValue === "y"); };
+    d.onclose = () => { if (d.contains($("toast"))) document.body.append($("toast")); d.remove(); done(d.returnValue === "y"); };
     document.body.append(d); d.showModal();
   });
 }
@@ -226,7 +226,7 @@ P.account = () => {
 // --- one character (1.164.42) ------------------------------------------------------------------------------
 function pane(name, cls) {
   const d = h("dialog", { cls: "sheet " + (cls || ""), "aria-label": name }), body = h("div", { cls: "in" });
-  d.append(body); d.onclose = () => { d.remove(); d.gone = true; };
+  d.append(body); d.onclose = () => { if (d.contains($("toast"))) document.body.append($("toast")); d.remove(); d.gone = true; };
   d.leave = async () => { if (!d.dirty || !d.dirty() || await ask("Leave without saving?", "Your changes aren't in ICE yet.", "Leave")) d.close(); };
   d.addEventListener("click", (e) => { if (e.target === d) d.leave(); }); d.addEventListener("cancel", (e) => { if (e.target === d && d.dirty && d.dirty()) { e.preventDefault(); d.leave(); } });
   document.body.append(d); d.showModal(); d.put = (...x) => { body.replaceChildren(...x.flat(3).filter(Boolean)); d.scrollTop = 0; tick(); }; return d;
@@ -350,8 +350,8 @@ function watch() {
   const d = pane("The game", "game"), im = h("img", { alt: "The game right now" }), at = h("span", { cls: "s grow" }, "Taking a picture…"); let run = false, busy = false;
   const snap = async () => {
     if (busy || d.gone) return; busy = true;
-    const o = await send("shot", null, { quiet: run }); busy = false; if (d.gone) return;
-    if (o && o.shot) { im.src = "data:image/jpeg;base64," + o.shot; im.classList.add("on"); at.replaceChildren("Taken ", h("span", { "data-m": "a", "data-at": o.t }, ago(o.t))); } else if (!im.src) at.textContent = "No picture.";
+    let why = ""; const t0 = now(), o = await send("shot", null, { quiet: true, why: (ok, x) => { why = x || ""; } }); busy = false; if (d.gone) return;
+    if (o && o.shot) { im.src = "data:image/jpeg;base64," + o.shot; im.classList.add("on"); at.replaceChildren("Taken ", h("span", { "data-m": "a", "data-at": o.t }, ago(o.t))); } else at.textContent = !S.on && !S.stuck ? "No picture: " + (S.link === "on" ? "your PC is offline." : "this phone isn't connected.") : now() - t0 > 11 ? "No picture: nothing came back in 12 seconds. The game or Windows may be frozen." : why || "No picture: the one before is still being taken. The game or Windows may be frozen.";
     if (run) setTimeout(snap, o ? 2000 : 5000);
   };
   const again = h("button", { cls: "btn", on: { click: snap } }, "New picture");
