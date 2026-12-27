@@ -1,5 +1,5 @@
 importScripts("/core.js");
-const SHELL = "defrost-12", FILES = ["/", "/app.js", "/core.js", "/app.css", "/app.webmanifest", "/icon-192.png", "/logo.png", "/font.png", "/font.json"];
+const SHELL = "defrost-13", FILES = ["/", "/app.js", "/core.js", "/app.css", "/app.webmanifest", "/icon-192.png", "/logo.png", "/font.png", "/font.json"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== SHELL).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 // the newest copy when there's a connection, the kept one when there isn't
@@ -17,6 +17,9 @@ self.addEventListener("push", (e) => e.waitUntil((async () => {
     if (m.k === "offline") {
       h = "ICE went offline"; tag = "offline";
       x = `The PC, ICE or the internet at home stopped at ${new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+    } else if (m.k === "stuck") {
+      h = "ICE stopped responding"; tag = "stuck";
+      x = `The PC is on, but ICE hasn't done anything since ${new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}. It needs a restart.`;
     } else {
       const p = await ICE.db.get("pair"), o = await ICE.unseal(await ICE.keyOf(p), p, m.d, "push");
       h = o.h; x = o.x; tag = o.r;

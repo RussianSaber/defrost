@@ -8,11 +8,13 @@
 //   /ws/phone/<room>   phone: {t:"auth", id, token}  then  cmd | sub | unsub
 // A PC that loses power or its internet never says goodbye, and its socket stays open here for a long time. So a PC
 // only counts as connected while its pings keep coming ("beat" = how often it sends one, in seconds).
+// ICE's link runs apart from its window, so a stuck ICE still pings. It sends something to keep at least every 10
+// minutes ("said"): when that stops too, ICE is stuck. A phone can also ask for a fresh word ("check").
 // A room belongs to the first PC that opens it. Unused rooms are deleted after 60 days.
 import { DurableObject } from "cloudflare:workers";
 import { newVapid, okSub, push } from "./push.js";
 
-const MAX = 300000, PHONES = 8, SECTIONS = 6, KEEP = 60 * 86400e3, AWAY = 5 * 60e3, QUIET = 5 * 60e3;
+const MAX = 300000, PHONES = 8, SECTIONS = 6, KEEP = 60 * 86400e3, AWAY = 5 * 60e3, QUIET = 5 * 60e3, STUCK = 15 * 60e3;
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 const sha = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 const okId = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{6,24}$/.test(s);
@@ -84,7 +86,7 @@ export class Room extends DurableObject {
     if (!known) this.put("host", h);
     for (const old of this.hosts()) old.close(4000, "another copy of ICE took over");
     ws.serializeAttachment({ ...a, ok: true, at: Date.now(), beat: Number.isInteger(m.beat) && m.beat >= 5 && m.beat <= 120 ? m.beat : 0 });
-    this.put("up", 1);
+    this.put("up", Date.now());
     this.drop("gone");
     this.put("seen", Date.now());
     this.put("origin", a.origin);
@@ -102,7 +104,7 @@ export class Room extends DurableObject {
     await this.sweep();
     const last = {};
     for (const [k, v] of this.ctx.storage.kv.list({ prefix: `s:${m.id}:` })) last[k.split(":")[2]] = v;
-    this.send(ws, { t: "hello", on: this.pcs().length > 0, seen: this.get("seen") || 0, vapid: this.get("vapid")?.pub || null,
+    this.send(ws, { t: "hello", on: this.pcs().length > 0, seen: this.get("seen") || 0, said: this.get("said") || 0, vapid: this.get("vapid")?.pub || null,
                     sub: !!(this.get("subs") || {})[m.id], last });
     this.watching();
     await this.plan();
@@ -124,7 +126,7 @@ export class Room extends DurableObject {
       if (m.keep) {
         const k = `s:${m.to}:${m.s}`;
         if (this.get(k) !== undefined || [...this.ctx.storage.kv.list({ prefix: `s:${m.to}:` })].length < SECTIONS) this.put(k, m.d);
-        this.put("seen", Date.now());
+        this.put("seen", Date.now()); this.put("said", Date.now()); this.drop("told");
       }
       for (const p of this.phones(m.to)) this.send(p, { t: "state", s: m.s, d: m.d });
     } else if (m.t === "say" && okId(m.to) && okText(m.d)) {
@@ -141,7 +143,10 @@ export class Room extends DurableObject {
   }
 
   async fromPhone(ws, a, m) {
-    if (m.t === "cmd" && okText(m.d) && m.d.length < 20000) {
+    if (m.t === "check") {                                             // as if this phone had just been opened: ICE sends it everything
+      const ids = [...new Set(this.phones().map((w) => w.deserializeAttachment().id))];
+      for (const p of this.pcs()) { this.send(p, { t: "watch", ids: ids.filter((x) => x !== a.id) }); this.send(p, { t: "watch", ids }); }
+    } else if (m.t === "cmd" && okText(m.d) && m.d.length < 20000) {
       const pcs = this.pcs();
       if (!pcs.length) { await this.sweep(); await this.plan(); return this.send(ws, { t: "pc", on: false, seen: this.get("seen") || 0 }); }
       for (const p of pcs) this.send(p, { t: "cmd", from: a.id, d: m.d });
@@ -182,6 +187,12 @@ export class Room extends DurableObject {
     await this.sweep();
     const gone = this.get("gone"), here = this.pcs().length > 0;
     if (here) this.put("seen", Math.max(...this.pcs().map((w) => this.sign(w))));
+    const since = Math.max(this.get("said") || 0, this.get("up") > 1 ? this.get("up") : Date.now());
+    if (here && !(this.get("up") > 1)) this.put("up", Date.now());
+    if (here && !this.get("told") && Date.now() - since > STUCK) {
+      this.put("told", 1);
+      if (this.get("offline") !== false) for (const id of Object.keys(this.get("subs") || {})) await this.notify(id, JSON.stringify({ k: "stuck", at: since }));
+    }
     if (!here && gone && Date.now() - gone < AWAY - 1000) return this.plan();
     if (gone && !here && this.get("offline") !== false) {
       for (const id of Object.keys(this.get("subs") || {})) await this.notify(id, JSON.stringify({ k: "offline", at: gone }));

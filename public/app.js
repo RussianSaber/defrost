@@ -91,6 +91,7 @@ async function connect() {
   clearTimeout(timer);
   if (!S.pair || document.hidden || (ws && ws.readyState < 2)) return;
   link("connecting"); heard = now();
+  S.stuck = false;
   const me = ws = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/ws/phone/${S.pair.room}`);
   me.onopen = async () => me.send(JSON.stringify({ t: "auth", id: S.pair.id, token: await ICE.token(S.pair) }));
   me.onmessage = (e) => { if (me !== ws) return; heard = now(); got(e.data).catch(() => {}); };
@@ -107,6 +108,14 @@ const redo = () => { for (const e of document.querySelectorAll("dialog.sheet")) 
 const drop = () => { setTimeout(redo); for (const b of [...S.busy.values()]) b(false, "The connection was lost. Try again."); };
 // a phone that changes network isn't told its connection is dead: no answer to a ping is the only sign
 let heard = 0;
+// ICE's link answers for ICE even when its window is stuck. Only something new from ICE itself counts: asked for
+// every 75 s without news, and 30 s without an answer means it's stuck
+let news1 = 0, asked = 0;
+function stuckTick() {
+  if (document.hidden || !ws || ws.readyState !== 1 || S.link !== "on" || !(S.on || S.stuck)) return;
+  if (!asked && now() - news1 > 75) { ws.send('{"t":"check"}'); asked = now(); }
+  else if (asked && now() - asked > 30) { asked = 0; news1 = now(); if (!S.stuck) { S.stuck = true; S.on = false; S.seen = Math.min(S.said || now(), (S.acct && S.acct.at) || now()); for (const b of [...S.busy.values()]) b(false, "ICE isn't responding."); draw(); redo(); } }
+}
 function lost() { const w = ws; if (!w) return; ws = null; S.on = false; drop(); link("off"); draw(); try { w.close(); } catch (_) { /* gone already */ } clearTimeout(timer); timer = setTimeout(connect, 1000); }
 function beat() { if (document.hidden || !ws) return; const quiet = now() - heard; if (quiet > 22) lost(); else if (quiet > 9 && ws.readyState === 1) ws.send("ping"); }
 const link = (s) => { S.link = s; head(); };
@@ -114,11 +123,11 @@ async function got(t) {
   if (t === "pong") return;
   const m = JSON.parse(t);
   if (m.t === "hello") {
-    retry = 0; S.on = m.on; S.seen = m.seen / 1000; S.vapid = m.vapid; S.sub = m.sub; S.link = "on";
+    retry = 0; S.on = m.on; S.stuck = false; S.said = (m.said || 0) / 1000; news1 = now() - 60; asked = 0; S.seen = m.seen / 1000; S.vapid = m.vapid; S.sub = m.sub; S.link = "on";
     for (const [s, d] of Object.entries(m.last || {})) await take(s, d);
     hi(); draw();
-  } else if (m.t === "state") { S.on = true; S.seen = now(); await take(m.s, m.d); draw(); }
-  else if (m.t === "pc") { S.on = m.on; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of [...S.busy.values()]) b(false, "Your PC isn't connected."); draw(); redo(); }
+  } else if (m.t === "state") { S.on = true; S.stuck = false; S.seen = S.said = news1 = now(); asked = 0; await take(m.s, m.d); draw(); }
+  else if (m.t === "pc") { S.on = m.on; S.stuck = false; news1 = now() - 60; asked = 0; if (m.seen) S.seen = m.seen / 1000; if (m.on) { S.seen = now(); hi(); } else for (const b of [...S.busy.values()]) b(false, "Your PC isn't connected."); draw(); redo(); }
   else if (m.t === "subbed") { S.sub = m.on; draw(); }
   else if (m.t === "say") {
     const o = await ICE.unseal(S.key, S.pair, m.d, "pc");
@@ -141,7 +150,7 @@ async function say(q) {
 }
 function send(op, a, o = {}) {
   return new Promise((done) => {
-    if (!S.on) { if (!o.quiet) toast("Your PC isn't connected.", false); return done(false); }
+    if (!S.on && !(S.stuck && op === "shot")) { if (!o.quiet) toast(S.stuck ? "ICE isn't responding. It needs a restart." : "Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
       const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts || o2.page || o2.icons) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
@@ -174,8 +183,8 @@ const P = {};
 P.home = () => {
   const L = S.live; if (!L) return [none(S.link === "on" && S.on ? "Waiting for ICE's first message." : "Nothing here yet. Open ICE on your PC.")];
   const g = L.game, may = L.may || {}, off = !S.on, q = L.queue || [], out = [];
-  const text = S.link !== "on" ? "This phone isn't connected" : off ? "Your PC is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
-  const sub = off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". The PC is off, ICE is closed or the internet there is down. What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
+  const text = S.link !== "on" ? "This phone isn't connected" : S.stuck ? "ICE is stuck" : off ? "Your PC is offline" : g.s === "bad" ? "The game has trouble" : g.s === "on" ? (g.who || "The game is open") : g.s === "closed" ? "The game is closed" : "The game is open";
+  const sub = S.stuck && S.link === "on" ? ["Your PC is on, but ICE hasn't moved since ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". It needs a restart. What's below is from then."] : off ? ["Last heard ", h("span", { "data-m": "a", "data-at": S.seen }, ago(S.seen)), ". The PC is off, ICE is closed or the internet there is down. What's below is from then."] : g.s === "bad" ? [g.t[0].toUpperCase() + g.t.slice(1), g.u ? [" in ", live("u", g.u)] : ""] : g.s === "on" ? [g.map] : g.s === "off" ? ["No live link to the game."] : ["Start it on the PC, or from here."];
   const lk = ((L.look || {}).a || {}).logo, lp = lk && S.pics.get(lk);
   if (lp) out.push(h("img", { cls: "icelogo", src: "data:image/png;base64," + lp, alt: "ICE " + (L.ver || "") }));
   const who = h("div", { cls: "who" }); if (g.who) img("sprite:" + g.who, who);
@@ -185,7 +194,7 @@ P.home = () => {
     may.control || may.pic ? h("div", { cls: "btns" }, !may.control ? null :
       h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
       may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null,
-      may.pic ? h("button", { cls: "btn", disabled: off, on: { click: watch } }, "See the game") : null) : null));
+      may.pic ? h("button", { cls: "btn", disabled: off && !S.stuck, on: { click: watch } }, "See the game") : null) : null));
   const still = (k, at, cls) => off ? h("span", { cls: "n " + (cls || "") }, span(Math.max(0, k === "u" ? at - S.seen : S.seen - at))) : live(k, at, cls);      // offline: the clocks stop where they were
   const run = q.filter((i) => i.s === "running");
   if (run.length) out.push(H(off ? "Was running" : "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), still("b", i.b, "when")),
@@ -429,7 +438,7 @@ async function pairUp(p) { await ICE.db.clear(); p.next = ICE.b64u(crypto.getRan
 const TABS = [["home", "Home", "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"], ["bots", "Automations", "M13 2L4 14h7l-1 8 9-12h-7z"], ["runs", "Runs", "M4 6h16M4 12h16M4 18h10"], ["account", "Account", "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6"], ["more", "More", "M5 12h.01M12 12h.01M19 12h.01"]];
 function head() {
   if (!S.pair) return;
-  const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : !S.on ? ["bad", "PC offline"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
+  const [c, x] = S.link === "unpaired" ? ["bad", "Not paired"] : S.link !== "on" ? ["warn", S.link === "connecting" ? "Connecting" : "No connection"] : S.stuck ? ["bad", "ICE is stuck"] : !S.on ? ["bad", "PC offline"] : S.live && S.live.game.s === "bad" ? ["bad", "Game trouble"] : ["good", "Connected"];
   if (!$("top").firstChild) $("top").append(h("img", { cls: "logo", src: "/logo.png", alt: "Defrost", width: 186, height: 56 }));
   while ($("top").children.length > 1) $("top").lastChild.remove();
   $("top").append(h("span", { cls: "link" }, h("span", { cls: "dot " + c }), x));
@@ -443,7 +452,7 @@ function paint(force) {
   if (!S.pair) return;
   head(); wear(); openNews();
   if (S.link === "unpaired") { drawn = ""; $("tabs").replaceChildren(); return $("page").replaceChildren(h("div", { cls: "start" }, h("h1", {}, "This phone isn't paired any more"), h("p", {}, "The code ran out, or the phone was removed in ICE. Pair it again from ICE's Defrost page."), h("button", { cls: "btn main", on: { click: forget } }, "Start over"))); }
-  const sig = JSON.stringify([S.tab, S.on, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
+  const sig = JSON.stringify([S.tab, S.on, S.stuck, S.link, S.sub, S.tab === "account" ? [S.acct, S.live && S.live.game.who] : S.tab === "runs" ? S.runs : S.live, S.pics.size, S.look, !!sheet]);
   if (!force && sig === drawn) return;
   if (document.querySelector(".sw.wait")) return;                       // a switch is waiting for its answer
   drawn = sig;
@@ -463,7 +472,7 @@ document.addEventListener("visibilitychange", () => { clearTimeout(idle); if (!d
 addEventListener("online", () => { retry = 0; lost(); connect(); });
 addEventListener("offline", lost);
 setInterval(() => { if (!document.hidden) { tick(); } }, 1000);
-setInterval(beat, 3000);
+setInterval(() => { beat(); stuckTick(); }, 3000);
 (async () => {
   await loadFont(); try { S.look = { ...S.look, ...(await ICE.db.get("look")) }; } catch (_) { /* the usual look */ }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
