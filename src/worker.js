@@ -5,6 +5,7 @@
 // It knows: which rooms exist, whether the PC is connected, how many phones are paired, and when messages went by.
 //
 //   /ws/pc/<room>      ICE:   {t:"host", key}  then  devices | state | say | push | opts
+//                      and live pictures as binary: 01, the length of a phone's id, the id, then sealed bytes for it
 //   /ws/phone/<room>   phone: {t:"auth", id, token}  then  cmd | sub | unsub
 // A PC that loses power or its internet never says goodbye, and its socket stays open here for a long time. So a PC
 // only counts as connected while its pings keep coming ("beat" = how often it sends one, in seconds).
@@ -71,12 +72,22 @@ export class Room extends DurableObject {
 
   async webSocketMessage(ws, raw) {
     const a = ws.deserializeAttachment() || {};
+    if (raw instanceof ArrayBuffer && a.ok && a.pc) return this.picture(ws, a, raw);
     if (typeof raw !== "string" || raw.length > MAX + 1000) return ws.close(1009, "too big");
     let m; try { m = JSON.parse(raw); } catch (_) { return ws.close(1003, "not json"); }
     if (!m || typeof m !== "object") return ws.close(1003, "not json");
     if (Date.now() - (a.at || 0) > 3000) ws.serializeAttachment({ ...a, at: Date.now() }), a.at = Date.now();
     if (!a.ok) return a.pc ? this.host(ws, a, m) : this.auth(ws, a, m);
     return a.pc ? this.fromPc(ws, a, m) : this.fromPhone(ws, a, m);
+  }
+
+  // a live picture: straight to the phone it's for, never kept
+  picture(ws, a, raw) {
+    const b = new Uint8Array(raw), n = b[1];
+    if (raw.byteLength > MAX || b[0] !== 1 || raw.byteLength < n + 30) return;
+    if (Date.now() - (a.at || 0) > 3000) ws.serializeAttachment({ ...a, at: Date.now() });
+    const id = String.fromCharCode(...b.subarray(2, 2 + n));
+    if (okId(id)) for (const p of this.phones(id)) try { p.send(raw.slice(2 + n)); } catch (_) { /* it's closing */ }
   }
 
   async host(ws, a, m) {
@@ -91,7 +102,7 @@ export class Room extends DurableObject {
     this.put("seen", Date.now());
     this.put("origin", a.origin);
     if (!this.get("vapid")) this.put("vapid", await newVapid());
-    this.send(ws, { t: "ready", subs: Object.keys(this.get("subs") || {}) });
+    this.send(ws, { t: "ready", bin: 1, subs: Object.keys(this.get("subs") || {}) });
     for (const p of this.phones()) this.send(p, { t: "pc", on: true });
     this.watching();
     await this.plan();

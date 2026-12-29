@@ -14,10 +14,15 @@
     const b = un(box), raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.subarray(0, 12), additionalData: enc.encode(`${way}:${p.id}`) }, key, b.subarray(12));
     return JSON.parse(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate"))).text());
   };
+  // a live picture: what it is, and the JPEG
+  const picture = async (key, p, buf) => {
+    const b = new Uint8Array(buf), raw = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.subarray(0, 12), additionalData: enc.encode(`view:${p.id}`) }, key, b.subarray(12)));
+    const n = raw[0] * 256 + raw[1]; return { ...JSON.parse(dec.decode(raw.subarray(2, 2 + n))), jpg: new Blob([raw.subarray(2 + n)], { type: "image/jpeg" }) };
+  };
   const seal = async (key, p, obj) => {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`phone:${p.id}`) }, key, enc.encode(JSON.stringify(obj))));
     const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return b64u(out);
   };
-  self.ICE = { db, b64u, un, parse, keyOf, token, unseal, seal };
+  self.ICE = { db, b64u, un, parse, keyOf, token, unseal, seal, picture };
 })();

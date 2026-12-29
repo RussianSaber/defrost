@@ -7,6 +7,7 @@ const h = (tag, attrs, ...kids) => {
     if (k === "on") for (const [n, f] of Object.entries(v)) e.addEventListener(n, f);
     else if (k === "c") e.style.setProperty("--c", v);
     else if (k === "w") e.style.width = v;
+    else if (k === "style") e.style.cssText = v;                                            // as an attribute the page's own rules would refuse it
     else e.setAttribute(k === "cls" ? "class" : k, v === true ? "" : v);
   }
   for (const k of kids.flat(3)) if (k !== null && k !== undefined && k !== false) e.append(k);
@@ -94,7 +95,8 @@ async function connect() {
   S.stuck = false;
   const me = ws = new WebSocket(`${location.protocol === "http:" ? "ws" : "wss"}://${location.host}/ws/phone/${S.pair.room}`);
   me.onopen = async () => me.send(JSON.stringify({ t: "auth", id: S.pair.id, token: await ICE.token(S.pair) }));
-  me.onmessage = (e) => { if (me !== ws) return; heard = now(); got(e.data).catch(() => {}); };
+  me.binaryType = "arraybuffer";
+  me.onmessage = (e) => { if (me !== ws) return; heard = now(); if (typeof e.data !== "string") { if (S.eye) S.eye.frame(e.data); return; } got(e.data).catch(() => {}); };
   me.onclose = (e) => {
     if (me !== ws) return;
     ws = null; S.on = false; drop();
@@ -131,14 +133,15 @@ async function got(t) {
   else if (m.t === "subbed") { S.sub = m.on; draw(); }
   else if (m.t === "say") {
     const o = await ICE.unseal(S.key, S.pair, m.d, "pc");
-    if (o.icons) { for (const [k, v] of Object.entries(o.icons)) S.pics.set(k, v); savePics(); draw(); for (const e of document.querySelectorAll("dialog [data-pic]")) if (S.pics.get(e.dataset.pic)) img(e.dataset.pic, e); }
+    if (o.icons) { const mine = Object.entries(o.icons).filter(([k]) => !/^p[xv]:/.test(k)); for (const [k, v] of mine) S.pics.set(k, v); if (mine.length) { savePics(); draw(); } for (const e of document.querySelectorAll("dialog [data-pic]")) if (S.pics.get(e.dataset.pic)) img(e.dataset.pic, e); }
     if (o.note) toast(o.x, o.ok);
+    if (o.view && S.eye) S.eye.why(o.view, o.why);
     const f = S.busy.get(o.n); if (f) f(o.ok, o.x, o);
   }
 }
 async function take(s, d) { if (!["live", "acct", "runs"].includes(s)) return; S[s] = await ICE.unseal(S.key, S.pair, d, "pc"); keep(); redo(); }
 let keepT = null; const keep = () => { clearTimeout(keepT); keepT = setTimeout(() => ICE.db.set("last", { live: S.live, acct: S.acct, runs: S.runs, seen: S.seen }).catch(() => {}), 1500); };
-let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([k, v]) => v && (!k.startsWith("art:") || Object.values(((S.live || {}).look || {}).a || {}).includes(k)))).catch(() => {}), 1000); };
+let picT = null; const savePics = () => { clearTimeout(picT); picT = setTimeout(() => ICE.db.set("pics", [...S.pics].filter(([k, v]) => v && !/^p[xv]:/.test(k) && (!k.startsWith("art:") || Object.values(((S.live || {}).look || {}).a || {}).includes(k)))).catch(() => {}), 1000); };
 // the first hello brings a key of this phone's own, so a pairing code works once
 const hi = () => say({ op: "hi", a: phoneName(), k: S.pair.next });
 const phoneName = () => ios ? (/iPad/.test(navigator.userAgent) || navigator.platform === "MacIntel" ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android phone" : "Browser";
@@ -150,7 +153,7 @@ async function say(q) {
 }
 function send(op, a, o = {}) {
   return new Promise((done) => {
-    if (!S.on && !(S.stuck && op === "shot")) { if (!o.quiet) toast(S.stuck ? "ICE isn't responding. It needs a restart." : "Your PC isn't connected.", false); return done(false); }
+    if (!S.on && !(S.stuck && (op === "shot" || op === "view"))) { if (!o.quiet) toast(S.stuck ? "ICE isn't responding. It needs a restart." : "Your PC isn't connected.", false); return done(false); }
     say({ op, a }).then((n) => {
       const end = (ok, x, o2) => { clearTimeout(t); S.busy.delete(n); if (o.why) o.why(ok, x); if (!o.quiet && x) toast(x, ok); done(ok && o2 && (o2.shot || o2.places || o2.opts || o2.page || o2.icons) ? o2 : ok); };
       const t = setTimeout(() => end(false, "No answer from ICE. Try again."), 12000);
@@ -191,10 +194,10 @@ P.home = () => {
   out.push(h("section", { cls: "card hero " + (off ? "off" : g.s === "bad" ? "bad" : g.s === "on" ? "" : "off") },
     h("div", { cls: "row" }, h("div", { cls: "grow" }, T(text, 15, "big"), h("div", { cls: "s" }, sub),
       !off && g.s === "on" && g.free !== null ? h("div", { cls: "s" }, `${g.free} bag slots free` + (g.drops ? ` · ${g.drops} drops on the ground` : "")) : null), g.who ? who : null),
-    may.control || may.pic ? h("div", { cls: "btns" }, !may.control ? null :
+    may.control || may.pic || may.bot ? h("div", { cls: "btns" }, !may.control ? null :
       h("button", { cls: "btn " + (L.auto ? "" : "main"), disabled: off, on: { click: () => send("auto", !L.auto) } }, L.auto ? "Pause automations" : "Resume automations"),
       may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null,
-      may.pic ? h("button", { cls: "btn", disabled: off && !S.stuck, on: { click: watch } }, "See the game") : null) : null));
+      may.pic ? h("button", { cls: "btn", disabled: off && !S.stuck, on: { click: () => watch("game") } }, "See the game") : null, may.bot ? h("button", { cls: "btn", disabled: off, on: { click: () => watch("bot") } }, "Bot view") : null) : null));
   const still = (k, at, cls) => off ? h("span", { cls: "n " + (cls || "") }, span(Math.max(0, k === "u" ? at - S.seen : S.seen - at))) : live(k, at, cls);      // offline: the clocks stop where they were
   const run = q.filter((i) => i.s === "running");
   if (run.length) out.push(H(off ? "Was running" : "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), still("b", i.b, "when")),
@@ -214,7 +217,7 @@ P.account = () => {
   const A = S.acct; if (!A || !A.chars.length) return [none("Waiting for a save from ICE.")];
   const me = S.live && S.live.game.who, out = [];
   out.push(h("div", { cls: "card s" }, A.src === "live" ? "Read from the game " : "From your cloud save ", A.at > 1e9 ? h("span", { "data-m": "a", "data-at": A.at }, ago(A.at)) : null, A.resets.daily ? [" · daily reset in ", live("u", A.resets.daily)] : ""));
-  if (A.info) out.push(H("Look it up"), h("div", { cls: "two look" }, A.info.filter((p) => !p.at).map((p) => h("button", { cls: "card row", c: p.c, on: { click: () => look(p) } }, pic(p.i, p.n), T(p.n, 9)))));
+  if (A.info) out.push(...lookup(A));
   out.push(H("Currencies"), h("div", { cls: "chips" }, A.wallet.map((w) => { const i = h("span", {}, w.g || ""); if (w.i) { const p = S.pics.get(w.i); if (p) i.replaceChildren(h("img", { src: "data:image/png;base64," + p, alt: "" })); else img(w.i, i); } if (w.cp) return h("div", { cls: "chip purse", c: w.c }, h("span", { cls: "s" }, w.l), w.cp.map(({ i: k, n: c }) => { const e = h("span", { cls: "coin" }), q = h("span", {}); img(k, q); e.append(q, h("b", { cls: "n" }, String(c))); return e; }));
     return h("div", { cls: "chip" + (w.gr ? " green" : ""), c: w.c }, i, h("span", { cls: "s" }, w.l), h("b", { cls: "n" }, w.v)); })));
   for (const c of A.cards) out.push(H(c.t), h("div", { cls: "card", c: c.c }, c.rows.map((r) => h("div", { cls: "line" }, h("div", { cls: "row" }, r.i ? pic(r.i, r.n) : null, h("div", { cls: "grow" }, h("div", { cls: "row" }, h("span", { cls: "t grow" }, r.n), h("span", { cls: "s" }, r.r), r.ok ? h("span", { cls: "when now" }, "ready") : r.u ? live("u", r.u, "when") : null), bar(r.f, c.c)))))));
@@ -279,6 +282,104 @@ function shy(key, name) {                                           // a picture
   if (key) { if (S.pics.get(key) || !eye) img(key, b); else { b.dataset.want = key; eye.observe(b); } } return b;
 }
 const KIND = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)", faint: "var(--faint)" };
+// --- ICE's own pages (1.164.86): ICE reads the page and sends what's on it, this draws it. See ice_phone_pages.py ---------
+const near = new IntersectionObserver((es) => { const k = es.filter((e) => e.isIntersecting && !e.target.firstChild).map((e) => (near.unobserve(e.target), e.target)); if (k.length) { cards.push(...k); clearTimeout(cardT); cardT = setTimeout(fetchCards, 40); } }, { rootMargin: "500px 0px" });
+let cards = [], cardT = null, cardBusy = false;
+async function fetchCards() {
+  if (cardBusy) return; cardBusy = true;
+  try {
+    while (cards.length) {
+      cards = cards.filter((e) => e.isConnected && !e.firstChild); const part = cards.slice(0, 12); if (!part.length) break;
+      const o = await send("icons", [...new Set(part.map((e) => e.dataset.px))], { quiet: true }); if (!o || !o.icons) { cards = []; break; }
+      for (const e of part) { const p = o.icons[e.dataset.px]; if (p) e.append(h("img", { src: `data:image/${p.startsWith("/9j") ? "jpeg" : "png"};base64,` + p, alt: "" })); else if (p === "") cards = cards.filter((x) => x !== e); }
+    }
+  } finally { cardBusy = false; if (cards.length) { clearTimeout(cardT); cardT = setTimeout(fetchCards, 200); } }
+}
+const shot2 = (b, cls) => { const e = h("span", { cls: cls + " px", "data-px": b.p, style: `width:${b.w}px;aspect-ratio:${b.w}/${b.h}` }); near.observe(e); return e; };
+const hex6 = (c) => /^#[0-9a-f]{6}$/i.test(c || "") ? c : null;
+function words(b) {
+  const e = h("div", { cls: "w" + (b.a ? " a" + b.a : ""), style: `font-size:${Math.max(12, Math.min(24, b.s * 1.42)).toFixed(1)}px;${hex6(b.c) ? "color:" + b.c + ";" : ""}${b.b ? "font-weight:700;" : ""}${hex6(b.g) ? `background:${b.g};padding:1px 8px;border-radius:9px` : ""}` });
+  if (typeof b.x === "string") e.append(b.x);
+  else for (const [x, c, bold] of b.x) e.append(hex6(c) || bold ? h("span", { style: `${hex6(c) ? "color:" + c + ";" : ""}${bold ? "font-weight:700" : ""}` }, x) : x);
+  return e;
+}
+const said = (x) => (typeof x === "string" ? x : (x || []).map((p) => p[0]).join(""));
+const brief = (b) => b.k === "card" && b.b.length <= 3 && b.b.every((x) => x.k === "i" || (x.k === "t" && said(x.x).length < 34));
+const pairs = (list) => {                                                                 // small cards that follow each other go side by side
+  const out = []; for (const b of list || []) { const l = out[out.length - 1], kind = b.k === "p" && b.w < 260 ? 1 : brief(b) ? 2 : 0; if (kind) { if (l && l.run === kind) l.b.push(b); else out.push({ k: "flow", run: kind, w: 100, b: [b] }); } else out.push(b); }
+  return out.map((b) => (b.run && b.b.length < 2 ? b.b[0] : b));
+};
+function blocks(list, on, flow) {
+  return (flow ? list : pairs(list)).map((b) => {
+    switch (b.k) {
+      case "t": return words(b);
+      case "i": return shot2(b, "ii");
+      case "p": { const e = shot2(b, "pp"); if (b.n !== undefined) { e.setAttribute("role", "button"); e.tabIndex = 0; e.onclick = (ev) => { const r = e.getBoundingClientRect(); on.tap(b.n, (ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height, e); }; } return e; }
+      case "sp": return h("span", { cls: "sp" });
+      case "bar": return bar(b.f, hex6(b.c));
+      case "set": return h("div", { cls: "set" + (b.v ? " on" : "") }, h("i", {}), b.x);
+      case "row": return h("div", { cls: "rw" }, blocks(b.b, on));
+      case "col": return h("div", { cls: "cl" }, blocks(b.b, on));
+      case "card": return h("div", { cls: "cd", c: hex6(b.c) }, blocks(b.b, on));
+      case "flow": { const pics = b.b.every((x) => x.k === "p" || x.k === "i"), small = pics && b.b.every((x) => x.w < 260), long = b.b.some((x) => x.k === "card" && x.b.some((y) => y.k === "t" && y.s >= 13 && typeof y.x === "string" && y.x.length > 6)); return h("div", { cls: small ? "fl few" : "fl", style: small ? null : `grid-template-columns:repeat(auto-fit,minmax(min(100%,${pics ? 300 : Math.max(long ? 150 : 100, Math.min(330, b.w * .62))}px),1fr))` }, blocks(b.b, on, true)); }
+      case "tabs": return h("div", { cls: "tabs" }, b.o.map((t, i) => h("button", { cls: "do" + (i === b.on ? " on" : ""), "aria-label": t, "aria-pressed": String(i === b.on), on: { click: () => i !== b.on && on.tab(b.n, i) } }, b.i && b.i[i] ? shot2({ p: b.i[i], w: 34, h: 34 }, "ii") : h("span", {}, t))));
+      case "who": return h("div", { cls: "tabs" }, b.o.map((t, i) => h("button", { cls: "do" + (i === b.on ? " on" : ""), "aria-pressed": String(i === b.on), on: { click: () => on.who(i) } }, h("span", {}, t))));
+      case "pick": return picks(b, on);
+      case "table": return tableOf(b);
+      default: return null;
+    }
+  });
+}
+function picks(b, on) {                                                                   // a list to choose from: closed until it's wanted
+  const now1 = b.o.find((o) => o[0] === b.on), box = h("input", { cls: "find", placeholder: "Search", "aria-label": "Search", autocomplete: "off", autocorrect: "off", spellcheck: "false" }), list = h("div", { cls: "todo" });
+  const show = () => { const q = box.value.trim().toLowerCase(); list.replaceChildren(...b.o.filter((o) => !q || o[1].toLowerCase().includes(q)).map((o) => h("button", { cls: "do" + (o[0] === b.on ? " on" : ""), on: { click: () => on.pick(b.n, o[0]) } }, h("span", {}, o[1])))); }; box.oninput = show; show();
+  return h("details", { cls: "cd picks", open: !now1 }, h("summary", { cls: "t" }, now1 ? now1[1] : "Choose one"), b.o.length > 14 ? box : null, list);
+}
+function tableOf(b) {
+  const box = h("div", { cls: "tb" }); let n = 0;
+  const more = h("button", { cls: "btn", on: { click: () => add() } }), add = () => { box.append(...b.r.slice(n, n + 60).map((r) => h("div", { cls: "tr" }, h("div", { cls: "t" }, r[0]), h("div", { cls: "s" }, r.slice(1).map((v, i) => v ? h("span", {}, b.h[i + 1] ? h("i", {}, b.h[i + 1] + " ") : null, v) : null))))); n += 60; more.hidden = n >= b.r.length; more.textContent = `Show more (${b.r.length - n} left)`; };
+  add(); return h("div", {}, box, more);
+}
+const allPages = () => ((S.acct && S.acct.info) || []).filter((g) => g.pages);
+function group(g) {                                                                       // the pages of one world
+  const d = pane(g.n, "info"); d.put(h("div", { cls: "row top" }, pic(g.i, g.n), h("div", { cls: "grow" }, T(g.n, 13)), shut(d)),
+    h("div", { cls: "two look" }, g.pages.map(([id, n, i]) => h("button", { cls: "card row", c: g.c, on: { click: () => own(g, id, n, i) } }, pic(i, n), T(n, 9)))));
+}
+function own(g, id, n, i, steps0) {
+  if (id.startsWith("m:")) return look({ id, n, i, c: g.c });
+  const d = pane(n, "info own"); let steps = steps0 || [], body = h("div", { cls: "pg" }), turn = 0, at = 0, again = 0;
+  const load = async (quiet) => {
+    const me = ++turn; if (!quiet) body.classList.add("wait"); if (!body.firstChild) body.append(none("Asking ICE…"));
+    const o = await send("info", { id, do: steps }); if (d.gone || me !== turn) return; body.classList.remove("wait");
+    if (!o || !o.page) { if (!at) body.replaceChildren(none("That didn't work. Try the arrow at the top.")); return; }
+    if (o.page.go) return away(o.page.go);
+    const was = [...body.querySelectorAll(".tabs")].map((e) => e.scrollLeft), y = d.scrollTop;
+    body.replaceChildren(...blocks(o.page.b, on).flat(3).filter(Boolean)); if (!body.firstChild) body.append(none("Nothing on this page yet. Open it on your PC once, or load your save."));
+    if (o.page.more) body.append(h("p", { cls: "s" }, "There's more on this page in ICE.")); [...body.querySelectorAll(".tabs")].forEach((e, k) => { e.scrollLeft = was[k] || 0; }); d.scrollTop = y; at = now();
+    if (o.page.wait && again++ < 12) setTimeout(() => { if (!d.gone && me === turn && !document.hidden) load(true); }, 1500);
+  };
+  const away = (to) => { const G = allPages().find((x) => x.pages.some((p) => p[0] === to)), p = G && G.pages.find((x) => x[0] === to); if (p) own(G, p[0], p[1], p[2]); };
+  const on = {
+    who: (i2) => { steps = [["who", 0, i2]]; again = 0; load(); },
+    pick: (k, i2) => { steps = steps.filter((s) => s[0] !== "pick" || s[1] !== k).concat([["pick", k, i2]]); again = 0; load(); },
+    tab: (k, i2) => { again = 0; steps = steps.filter((s) => s[0] === "who" || (s[0] === "tab" && s[1] < k)).concat([["tab", k, i2]]); load(); },
+    tap: async (k, x, y, e) => {
+      if (e) e.classList.add("hit"); const o = await send("info", { id, do: [...steps, ["tap", k, +x.toFixed(4), +y.toFixed(4)]] }); if (e) e.classList.remove("hit"); if (d.gone || !o || !o.page) return;
+      if (o.page.go) return away(o.page.go);
+      if (o.page.sub === undefined) { const y2 = d.scrollTop; body.replaceChildren(...blocks(o.page.b, on).flat(3).filter(Boolean)); d.scrollTop = y2; return; }
+      const w = pane(o.page.sub || n, "info own"); w.put(h("div", { cls: "row top" }, h("div", { cls: "grow" }, T(o.page.sub || n, 13)), shut(w)), h("div", { cls: "pg" }, blocks(o.page.b, { tab: () => {}, tap: () => {} })));
+    } };
+  d.put(h("div", { cls: "row top" }, pic(i, n), h("div", { cls: "grow" }, T(n, 13)), h("button", { cls: "x", "aria-label": "Refresh", on: { click: () => load() } }, "↻"), shut(d)), body);
+  load();
+}
+function lookup(A) {                                                                      // everything there is to look up, with a search
+  const G = A.info.filter((p) => !p.at), box = h("input", { cls: "find", placeholder: "Find a page", "aria-label": "Find a page", autocomplete: "off", autocorrect: "off", spellcheck: "false", value: S.find || "" }), list = h("div", { cls: "two look" });
+  const card = (g, id, n, i, go) => h("button", { cls: "card row", c: g.c, on: { click: go } }, pic(i, n), h("div", { cls: "grow" }, T(n, 9), id === "in" ? h("div", { cls: "s" }, g.n) : null));
+  const show = () => { const q = (S.find = box.value).trim().toLowerCase(); list.replaceChildren(...(q ? G.flatMap((g) => g.pages ? g.pages.filter(([, n]) => n.toLowerCase().includes(q)).map(([id, n, i]) => card(g, "in", n, i, () => own(g, id, n, i))) : g.n.toLowerCase().includes(q) ? [card(g, "", g.n, g.i, () => look(g))] : [])
+    : G.map((g) => card(g, "", g.n, g.i, () => g.pages ? group(g) : look(g))))); if (!list.firstChild) list.append(none("No page is called that.")); };
+  box.oninput = show; show(); return [H("Look it up"), G.some((g) => g.pages) ? box : null, list];
+}
+
 function look(p, first) {
   const d = pane(p.n, "info"), ids = p.tabs ? p.tabs.map((t) => Array.isArray(t) ? t : ["m:" + t, t]) : [[p.id, p.n]], kept = {};
   const go = async (id) => {
@@ -346,7 +447,52 @@ async function options(b) {
 }
 
 // --- the game's picture -------------------------------------------------------------------------------------
-function watch() {
+function watch(kind) {
+  const may = (S.live && S.live.may) || {};
+  if (!may.view) return watchOld();
+  kind = typeof kind === "string" ? kind : may.pic ? "game" : "bot";
+  // --- the live picture (1.164.86): ICE streams, this says what it has seen, so nothing piles up on the way
+  const d = pane("Live picture", "game"), cv = h("canvas", { width: 960, height: 540, role: "img", "aria-label": "The live picture" }), at = h("span", { cls: "s grow" }, "Connecting…"), hold = h("div", { cls: "hold" }, "");
+  let save = !!S.look.save, last = 0, seen = 0, drawn = 0, times = [], busy = false, next = [], stop = false, title = "";
+  const x = cv.getContext("2d", { alpha: false }), fr = h("div", { cls: "frame" }, cv, hold), box = h("div", {});
+  const start = () => { seen = drawn = 0; times = []; last = now(); next = []; if (S.on || S.stuck) send("view", { k: kind, save }, { quiet: true, why: (ok, w) => { if (!ok && !d.gone) note(w || "ICE didn't answer."); } }); };
+  const note = (t) => { hold.textContent = t || ""; fr.classList.toggle("dim", !!t); };
+  const show = async () => {
+    if (busy || !next.length) return; busy = true; const f = next.shift();
+    try {
+      const p = await ICE.picture(S.key, S.pair, f); if (p.k !== kind || d.gone) return;
+      if (p.at && p.n !== drawn + 1) { if (p.n > drawn + 1) start(); return; }                                    // it builds on one that's missing
+      const im = self.createImageBitmap ? await createImageBitmap(p.jpg) : await new Promise((ok, no) => { const i = new Image(), u = URL.createObjectURL(p.jpg); i.onload = () => { URL.revokeObjectURL(u); ok(i); }; i.onerror = no; i.src = u; });
+      if (cv.width !== p.s[0] || cv.height !== p.s[1]) { cv.width = p.s[0]; cv.height = p.s[1]; }
+      x.drawImage(im, ...(p.at || [0, 0])); if (im.close) im.close(); drawn = p.n; note("");
+      if (p.x !== title) { title = p.x; name.replaceChildren(T(kind === "bot" ? title || "Bot view" : "The game", 13)); }
+      const t = now(); times.push(t); while (times.length && t - times[0] > 3) times.shift(); last = t;
+    } catch (_) { /* a picture for another view, or cut off */ } finally { busy = false; if (next.length) show(); }
+  };
+  const name = h("div", { cls: "grow" }, T(kind === "bot" ? "Bot view" : "The game", 13));
+  S.eye = {
+    frame: (f) => { if (d.gone || stop) return; seen++; last = now(); if (seen % 2 === 0) say({ op: "view", a: { seen } }); next.push(f); show(); },
+    why: (k, w) => { if (k === kind && !d.gone) { note(w); last = now(); } },
+  };
+  // a picture that hasn't changed isn't sent again, so quiet isn't an error; it says it's still here every few seconds
+  const beat = setInterval(() => {
+    if (d.gone) return;
+    const live = S.link === "on" && (S.on || S.stuck); if (!live) note(S.link !== "on" ? "This phone isn't connected." : "Your PC is offline.");
+    else if (!document.hidden) { say({ op: "view", a: { seen } }); if (now() - last > (kind === "bot" ? 15 : 6)) start(); }
+    const n = times.filter((t) => now() - t < 3).length / 3;
+    at.textContent = !live ? "" : !drawn ? "Waiting for the first picture…" : n < .4 ? (kind === "bot" ? "Live. It moves when the bot does." : "Live") : `Live, ${n < 10 ? n.toFixed(n < 3 ? 1 : 0) : Math.round(n)} pictures a second`;
+  }, 1500);
+  d.redo = () => { if (S.on && S.link === "on" && now() - last > 3) start(); };
+  d.addEventListener("close", () => { stop = true; clearInterval(beat); S.eye = null; if (S.on) say({ op: "view", a: { go: 0 } }); });
+  const full = h("button", { cls: "btn", on: { click: () => { d.classList.toggle("big"); } } }, "Fill the screen");
+  cv.onclick = () => d.classList.toggle("big");
+  const pick = () => { box.replaceChildren(h("div", { cls: "seg" }, [["game", "The game", may.pic], ["bot", "Bot view", may.bot]].map(([k, n, ok]) => h("button", { cls: "do" + (k === kind ? " on" : ""), disabled: !ok, "aria-pressed": String(k === kind), on: { click: () => { if (k === kind) return; kind = k; title = ""; name.replaceChildren(T(n, 13)); x.fillStyle = "#0b1120"; x.fillRect(0, 0, cv.width, cv.height); note("One moment…"); pick(); start(); } } }, h("span", {}, n))))); };
+  pick();
+  d.put(h("div", { cls: "row top" }, name, shut(d)), box, fr, h("div", { cls: "row under" }, at, h("span", { cls: "t" }, "Save data"), sw(save, "Save data", async (to) => { save = to; S.look = { ...S.look, save: to }; ICE.db.set("look", S.look).catch(() => {}); start(); return true; })), h("div", { cls: "btns" }, full), h("p", { cls: "s" }, "Tap the picture to fill the screen, and again to go back. On mobile data, Save data uses about a tenth."));
+  start();
+}
+// an ICE from before the stream: one picture at a time
+function watchOld() {
   const d = pane("The game", "game"), im = h("img", { alt: "The game right now" }), at = h("span", { cls: "s grow" }, "Taking a picture…"); let run = false, busy = false;
   const snap = async () => {
     if (busy || d.gone) return; busy = true;
