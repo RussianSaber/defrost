@@ -199,10 +199,13 @@ P.home = () => {
       may.restart && (g.s === "bad" || g.s === "closed") ? h("button", { cls: "btn", disabled: off, on: { click: restart } }, g.s === "closed" ? "Start the game" : "Restart the game") : null,
       may.pic ? h("button", { cls: "btn", disabled: off && !S.stuck, on: { click: () => watch("game") } }, "See the game") : null, may.bot ? h("button", { cls: "btn", disabled: off, on: { click: () => watch("bot") } }, "Bot view") : null) : null));
   const still = (k, at, cls) => off ? h("span", { cls: "n " + (cls || "") }, span(Math.max(0, k === "u" ? at - S.seen : S.seen - at))) : live(k, at, cls);      // offline: the clocks stop where they were
-  const run = q.filter((i) => i.s === "running");
+  const run = q.filter((i) => i.s === "running" && !i.n);
   if (run.length) out.push(H(off ? "Was running" : "Running now"), h("div", { cls: "stack" }, run.map((i) => h("div", { cls: "card ic", c: i.c }, h("div", { cls: "row" }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), h("div", { cls: "s" }, i.d)), still("b", i.b, "when")),
     i.e && !off ? h("div", { cls: "bar" }, h("i", { "data-b": i.b, "data-e": i.e })) : null, may.control ? h("div", { cls: "btns" }, h("button", { cls: "btn stop", disabled: off, on: { click: () => send("stop") } }, "Stop it")) : null))));
-  const next = q.filter((i) => !["running", "off"].includes(i.s)), order = { due: 0, held: 1, soon: 2, waiting: 3 };
+  const trip = q.filter((i) => i.n && i.s !== "off"), last = trip.length ? trip.filter((i) => i.s === "running" || i.st === "now") : [];      // Snowplow's trip, in the order it goes
+  if (trip.length) out.push(H("Snowplow's trip"), h("div", { cls: "stack trip" }, trip.map((i) => h("div", { cls: "card ic row" + (i.st === "done" ? " dim" : ""), c: i.c }, h("span", { cls: "n step" }, String(i.n)), pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t, 10), i.d ? h("div", { cls: "s" }, i.d) : null),
+    h("span", { cls: "when" + (last.includes(i) ? " now" : "") }, i.st === "done" ? "✓" : last.includes(i) ? "now" : "")))));
+  const next = q.filter((i) => !i.n && !["running", "off"].includes(i.s)), order = { due: 0, held: 1, soon: 2, waiting: 3 };
   next.sort((a, b) => (order[a.s] ?? 4) - (order[b.s] ?? 4) || (a.u || 9e12) - (b.u || 9e12));
   const few = S.open.has("next") ? next : next.slice(0, 7);
   out.push(H(off ? "Was up next" : "Up next"), next.length ? h("div", { cls: "stack" }, few.map((i) => h("div", { cls: "card ic row", c: i.c }, pic(i.i, i.t), h("div", { cls: "grow" }, T(i.t), i.d ? h("div", { cls: "s" }, i.d) : null),
@@ -443,7 +446,8 @@ async function options(b) {
     const r = await send("opt", { id: b.id, set: draft }); if (d.gone) return;
     if (r && r.opts) { F = r.opts; draft = {}; } show();
   };
-  F = o.opts; d.put(hd, list, foot); show();
+  const plan = b.pg ? h("button", { cls: "card ic row open", c: "var(--mint)", on: { click: () => own({ c: "#a78bfa" }, b.pg, b.id, b.i) } }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "See what it's doing"), h("div", { cls: "s" }, "Its board, its plans and how it's going")), h("span", { cls: "s" }, "›")) : null;
+  F = o.opts; d.put(hd, plan, list, foot); show();
 }
 
 // --- the game's picture -------------------------------------------------------------------------------------
@@ -522,6 +526,7 @@ P.runs = () => {
 };
 const gain = (g) => { const i = h("span", {}); if (g.i) img(g.i, i); const im = i.querySelector("img"); return h("span", { cls: "gain" + (g.d[0] === "−" ? " neg" : "") }, im, g.n, " ", h("b", { cls: "n" }, g.d)); };
 
+const onoff = (b) => b.on === null ? "Only when you start it" : b.on ? "On" : "Off";
 P.bots = () => {
   const L = S.live; if (!L) return [none("Waiting for ICE.")];
   const may = L.may || {}, off = !S.on || !may.control, out = [];
@@ -529,10 +534,10 @@ P.bots = () => {
   if (!may.control) out.push(h("div", { cls: "card s" }, "Phones can only look right now. You can change that on ICE's Defrost page."));
   out.push(h("div", { cls: "card row" }, h("div", { cls: "grow" }, T("All automations", 12), h("div", { cls: "s" }, L.auto ? (L.wait ? L.wait[0].toUpperCase() + L.wait.slice(1) : "Running on their own") : "Paused")), sw(L.auto, "All automations", (to) => send("auto", to), off)));
   const worlds = [...new Set(L.bots.map((b) => b.w))].sort((a, b) => a - b);
-  for (const w of worlds) out.push(H(w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card ic row" + (b.on ? "" : " dim"), c: b.on ? "var(--mint)" : "var(--faint)" }, pic(b.i, b.id),
-    may.opts && b.opt ? h("button", { cls: "grow open", "aria-label": `${b.id} settings`, disabled: off, on: { click: () => options(b) } }, T(b.id), h("div", { cls: "s" }, (b.on ? "On" : "Off") + " · Settings ›")) : h("div", { cls: "grow" }, T(b.id), h("div", { cls: "s" }, b.on ? "On" : "Off")),
+  for (const w of worlds) out.push(H(w ? `World ${w}` : "Whole account"), h("div", { cls: "stack" }, L.bots.filter((b) => b.w === w).map((b) => h("div", { cls: "card ic row" + (b.on || b.on === null ? "" : " dim"), c: b.on ? "var(--mint)" : "var(--faint)" }, pic(b.i, b.id),
+    may.opts && b.opt ? h("button", { cls: "grow open", "aria-label": `${b.id} settings`, disabled: off, on: { click: () => options(b) } }, T(b.id), h("div", { cls: "s" }, onoff(b) + " · Settings ›")) : h("div", { cls: "grow" }, T(b.id), h("div", { cls: "s" }, onoff(b))),
     b.run ? h("button", { cls: "play", "aria-label": `Run ${b.id} now`, disabled: off || L.queue.some((i) => i.s === "running"), on: { click: () => send("run", b.id) } }, "▶") : null,
-    sw(b.on, b.id, async (to) => { const ok = await send("set", { id: b.id, on: to }, {}); if (ok) b.on = to; return ok; }, off)))));
+    b.on === null ? null : sw(b.on, b.id, async (to) => { const ok = await send("set", { id: b.id, on: to }, {}); if (ok) b.on = to; return ok; }, off)))));
   return out;
 };
 

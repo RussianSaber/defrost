@@ -115,3 +115,4 @@ dialog.info { height: 88dvh; } .info .chips { margin: 4px 0 12px; } .info .chip 
 dialog.own { height: 94dvh; max-height: 94dvh; }
 .pg .picks > summary { cursor: pointer; min-height: 30px; display: flex; align-items: center; } .pg .picks .do { padding: 4px 12px; background: var(--card); } .pg .picks .do.on { border-color: var(--accent); }
 .pg .tr .s { margin-top: 2px; }
+.opts .in > button + div { padding-bottom: 20px; } .opts .in > button.card { width: 100%; margin-bottom: 4px; } .trip { gap: 6px; } .trip .card { padding-top: 8px; padding-bottom: 8px; margin-left: 14px; } .trip .step { color: var(--faint); min-width: 14px; text-align: center; }
