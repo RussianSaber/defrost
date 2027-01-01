@@ -249,9 +249,9 @@ function person(name) {
   d.put(h("div", { cls: "row top" }, f, h("div", { cls: "grow" }, T(c.n, 14), h("div", { cls: "tag", c: c.col }, `Lv ${c.lv} ${c.cls}`), h("div", { cls: "s" }, (c.what ? `${c.act}: ${c.what}` : c.act) + " · " + c.map), on ? h("div", { cls: "afk" + (S.on ? " on" : "") }, S.on ? "Playing" : "Was playing") : c.since ? h("div", { cls: "afk" }, "AFK ", live("b", c.since)) : null), shut(d)),
     may.chars === undefined ? h("p", { cls: "s" }, "Moving characters needs a newer ICE on your PC.") : !may.chars ? h("p", { cls: "s" }, "Moving characters is off. You can allow it on ICE's Defrost page.") : [
       on ? (aa === null || aa === undefined ? null : h("div", { cls: "line row" }, h("div", { cls: "grow" }, h("div", { cls: "t" }, "Auto"), h("div", { cls: "s" }, aa ? "Fighting on their own" : "Standing still, or skilling")), sw(aa, "Auto", async (to) => (await ask(to ? "Turn Auto on?" : "Turn Auto off?", to ? `${name} goes after monsters.` : `${name} stops fighting.`, to ? "Turn on" : "Turn off")) && send("mode", { on: to }), off || busy))) : null,
-      h("div", { cls: "btns" }, on ? null : h("button", { cls: "btn main", disabled: off || busy, on: { click: async () => { if (await ask(`Play ${name}?`, "ICE switches to them, sends their AFK gains to storage and turns Auto on if they're fighting.", "Play")) { d.close(); send("play", { n: name }); } } } }, "Play them"),
-        h("button", { cls: "btn", disabled: off || busy, on: { click: () => trip(d, name) } }, "Send somewhere")),
-      busy ? h("p", { cls: "s" }, "An automation is running. This works again when it's done.") : null]);
+      h("div", { cls: "btns" }, on ? null : h("button", { cls: "btn main", disabled: off, on: { click: async () => { if (await ask(`Play ${name}?`, "ICE switches to them, sends their AFK gains to storage and turns Auto on if they're fighting.", "Play")) { d.close(); send("play", { n: name }); } } } }, "Play them"),
+        h("button", { cls: "btn", disabled: off, on: { click: () => trip(d, name) } }, "Send somewhere")),
+      busy ? h("p", { cls: "s" }, "An automation is running. ICE stops it and does this first.") : null]);
   };
   d.redo();
 }
